@@ -249,13 +249,15 @@ test('profile scopes migrate with existing tokens and empty selections stay clos
  assert.equal(fs.readFileSync(backup, 'utf8'), original);
 });
 
-test('startup retries approved connections and agents can reconnect on demand', {timeout: 10_000}, async t => {
+test('startup warms approved connections once and failed catalogs recover on demand', {timeout: 10_000}, async t => {
  const f = await fixture(t);
  const requested = [];
  const slowStarted = Promise.withResolvers();
+ const attempts=new Map();
  const finishSlow = Promise.withResolvers();
  const upstream = http.createServer(async (req, res) => {
   const firstRequest = !requested.includes(req.url);
+  if(req.method==='POST') attempts.set(req.url,(attempts.get(req.url)||0)+1);
   requested.push(req.url);
   if (req.url === '/slow' && firstRequest) {
    slowStarted.resolve();
@@ -285,12 +287,14 @@ test('startup retries approved connections and agents can reconnect on demand', 
  for (const [id, enabled, allowlist] of [
   ['slow', true, ['sample']],
   ['on-demand', true, ['sample']],
+  ['native', true, ['sample']],
   ['unapproved', true, []],
   ['disabled', false, ['sample']]
  ]) {
   await f.api('servers', 'POST', {id, enabled, allowlist, transport: 'http', url: url + '/' + id}, 201);
  }
 
+ const direct = await f.api('profiles','POST',{id:'native',servers:['native'],toolMode:'direct'},201);
  await f.restart();
  await slowStarted.promise;
  const waitForState = async predicate => {
@@ -311,9 +315,30 @@ test('startup retries approved connections and agents can reconnect on demand', 
 
  finishSlow.resolve();
  const settled = await waitForState(s => !s.startupDiscoveryPending);
- assert.deepEqual([...new Set(requested)].sort(), ['/on-demand', '/slow']);
+ assert.deepEqual([...new Set(requested)].sort(), ['/native','/on-demand', '/slow']);
  assert.equal(requested.filter(url => url === '/on-demand').length, callsAfterRecovery);
- const [demo, slow, , unapproved, disabled] = settled.servers;
+ const [demo, failed, , native, unapproved, disabled] = settled.servers;
+ assert.equal(failed.status,'error');
+ assert.equal(native.status,'error');
+ assert.equal(attempts.get('/slow'),1);
+ assert.equal(attempts.get('/native'),1);
+ // Overlapping requests for the same failed connection share one discovery.
+ const [found, listed] = await Promise.all([
+  data(agent,'search_tool',{tool_id:'slow/sample'}),
+  data(agent,'list_mcps',{server_id:'slow'})
+ ]);
+ assert.equal(found.total,1);
+ assert.equal(listed.servers[0].tool_count,1);
+ assert.equal(attempts.get('/slow'),4); // failed warm-up, initialize, initialized, tools/list
+ assert.equal(attempts.get('/native'),1);
+ const client = new Client({name:'direct',version:'1'});
+ t.after(()=>client.close());
+ await client.connect(httpClient(f.app.url+'/mcp/native',{Authorization:'Bearer '+direct.token}));
+ assert.deepEqual((await client.listTools()).tools.map(t=>t.name),['sample']);
+ assert.equal(attempts.get('/native'),4);
+ assert.deepEqual(await data(client,'sample'),{recovered:true});
+ assert.equal(attempts.get('/native'),5); // one forwarded call, no new discovery
+ const slow = (await f.get()).servers[1];
  assert.equal(demo.status, 'ready');
  assert.deepEqual(demo.allowlist, ['echo']);
  assert.ok(demo.tools.some(tool => tool.name === 'echo'));
@@ -625,7 +650,7 @@ test('legacy HTTP+SSE upstream uses encrypted bearer auth and forwards approved 
   assert.deepEqual(await data(reconnected, 'call_tool', { tool_id: 'legacy/ping' }), { via: 'sse' });
 });
 
-test('SSE discovery serves the last good schemas during a failed refresh and recovers in the background', { timeout: 10_000 }, async t => {
+test('SSE discovery keeps cached schemas in both modes and retries only on demand', { timeout: 10_000 }, async t => {
   const f = await fixture(t);
   const agent = await f.bridge();
   const originalSchema = { type: 'object', properties: { place: { type: 'string' } } };
@@ -635,12 +660,6 @@ test('SSE discovery serves the last good schemas during a failed refresh and rec
   const refreshStarted = Promise.withResolvers();
   const finishRefresh = Promise.withResolvers();
   const recoveryStarted = Promise.withResolvers();
-  const retryDelays = [];
-  const retryStaleCatalog = f.app.catalog.retryStaleCatalog;
-  t.mock.method(f.app.catalog, 'retryStaleCatalog', function (id, state, wait) {
-    retryDelays.push(wait);
-    retryStaleCatalog.call(this, id, state, retryDelays.length === 2 ? 0 : wait);
-  });
   const sessions = new Map();
   const upstream = http.createServer(async (req, res) => {
     const url = new URL(req.url, 'http://localhost');
@@ -690,6 +709,10 @@ test('SSE discovery serves the last good schemas during a failed refresh and rec
   const exact = { tool_id: 'maps/lookup' };
   await f.api('servers', 'POST', source, 201);
   assert.deepEqual((await data(agent, 'search_tool', query)).matches[0].inputSchema, originalSchema);
+  const direct = await f.api('profiles','POST',{id:'maps',servers:['maps'],toolMode:'direct'},201);
+  const client = new Client({name:'native',version:'1'});
+  t.after(()=>client.close());
+  await client.connect(httpClient(f.app.url+'/mcp/maps',{Authorization:'Bearer '+direct.token}));
   const catalog = f.app.catalog.states.get(source.id);
   catalog.at = Date.now() - 61_000;
   assert.equal((await data(agent, 'list_mcps', query)).servers[0].status, 'ready');
@@ -707,21 +730,40 @@ test('SSE discovery serves the last good schemas during a failed refresh and rec
   assert.deepEqual((await data(agent, 'search_tool', exact)).matches[0].inputSchema, originalSchema);
   assert.deepEqual((await data(agent, 'list_mcps', query)).servers.map(s => [s.status, s.tool_count]), [['stale', 1]]);
 
-  assert.equal((await call(agent, 'call_tool', exact)).isError, true);
+  assert.deepEqual((await client.listTools()).tools[0].inputSchema,originalSchema);
+  assert.equal((await f.get()).servers[0].directPreview[0].name,'lookup');
+  assert.equal(listAttempts,2);
+  assert.ok(catalog.cooldownUntil - Date.now() > 20_000);
+  // A real call checks the upstream even during discovery backoff. No stale execution.
+  const unavailable = await call(client,'lookup',{});
+  assert.equal(unavailable.isError,true);
+  assert.match(unavailable.content[0].text,/No call was forwarded/);
   assert.equal(invoked, 0);
-  assert.equal(retryDelays.length, 2);
-  assert.ok(retryDelays[0] > 20_000 && retryDelays[0] <= 30_000);
-  assert.ok(retryDelays[1] > 50_000 && retryDelays[1] <= 60_000);
+  assert.equal(listAttempts,3);
+  assert.ok(catalog.cooldownUntil - Date.now() > 50_000);
+  assert.deepEqual((await client.listTools()).tools[0].inputSchema,originalSchema);
+  assert.equal(listAttempts,3);
+  catalog.cooldownUntil = 0;
+  await f.get(); // Admin state reads cannot bring a connection back to life.
+  assert.equal(listAttempts,3);
+  assert.equal(catalog.pending,null);
+  const cached = await client.listTools();
+  assert.deepEqual(cached.tools[0].inputSchema,originalSchema);
   await recoveryStarted.promise;
   await catalog.pending;
   const recovered = await data(agent, 'search_tool', query);
   assert.deepEqual(recovered.matches[0].inputSchema, updatedSchema);
   assert.equal(recovered.stale_servers, undefined);
+  assert.equal(catalog.cooldownUntil,0);
+  assert.deepEqual((await client.listTools()).tools[0].inputSchema,updatedSchema);
+  assert.equal((await call(client,'lookup',{})).content[0].text,'called');
+  assert.equal(invoked,1);
   assert.equal(listAttempts, 4);
 
   await f.api('servers/maps/refresh', 'POST', undefined, 502);
   await f.api('servers/maps', 'PUT', { ...source, allowlist: [] });
   assert.equal((await data(agent, 'search_tool', query)).total, 0);
+  assert.deepEqual((await client.listTools()).tools,[]);
   await f.api('servers/maps', 'PUT', { ...source, enabled: false });
   assert.equal(f.app.catalog.states.has(source.id), false);
   assert.equal(listAttempts, 5);

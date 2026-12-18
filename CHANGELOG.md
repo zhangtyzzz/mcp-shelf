@@ -2,6 +2,10 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.10.0-alpha.10] - 2026-12-18
+
+- Retry failed catalog reads on demand in Gateway and Direct. A failed startup read no longer blocks the first request. Keep the last complete directory during outages and check live access before forwarding a call once.
+
 ## [0.10.0-alpha.9] - 2026-12-18
 
 - Switch between Gateway and Direct while keeping connection scope, tool grants and Skills. Direct supports multiple connections and All with stable namespaced tools. A single selection keeps original names.

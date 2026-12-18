@@ -193,7 +193,7 @@ async function load(route = 'state') {
 
 function syncDiscovery() {
   clearTimeout(discoveryTimer);
-  const discoveryPending = state?.startupDiscoveryPending || state?.servers.some((s) => s.status === 'stale');
+  const discoveryPending = state?.startupDiscoveryPending;
   if (needsLogin || !discoveryPending || !['sources', 'tools'].includes(view)) return;
 
   const canRefresh = () =>
@@ -2327,11 +2327,15 @@ langSelect.addEventListener('change', async (e) => {
 async function switchView(nextView, pushHash = true) {
   if (!Object.hasOwn(routeKeys, nextView) || !state || needsLogin) return;
   const navigation = ++viewNavigation;
-  if (nextView === 'tools' && state.toolNamesOnly) {
+  // Read the last known state on navigation. Admin reads never probe upstreams.
+  const needsCatalog = nextView === 'tools' && state.toolNamesOnly;
+  const checkRecovery = ['sources', 'tools', 'clients'].includes(nextView) &&
+    state.servers.some(s => s.status === 'stale' || s.status === 'error');
+  if (needsCatalog || checkRecovery) {
     try {
-      const next = await request('state');
+      const next = await request(nextView !== 'tools' && state.toolNamesOnly ? summaryStateRoute : 'state');
       if (navigation !== viewNavigation || needsLogin) return;
-      if (state.toolNamesOnly) applyState(next);
+      applyState(next);
     } catch (err) {
       if (navigation === viewNavigation) failToast(err);
       return;
