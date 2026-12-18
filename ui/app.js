@@ -1347,7 +1347,7 @@ function clients() {
           'div',
           {},
           el('h3', {}, pr.label),
-          el('div', { class: 'sub mono' }, `${pr.id} · ${scopeLabel}`),
+          el('div', { class: 'sub mono' }, `${pr.id} · ${scopeLabel} · ${t('profiles.' + pr.toolMode)}`),
           pr.description ? el('p', {}, pr.description) : null,
           tokOut
         )
@@ -1720,7 +1720,7 @@ function openProfileEditor(pr, button) {
   profileForm.reset();
   pf('id').readOnly = !!pr;
   pf('scope').value = pr?.scope || 'selected';
-  updateProfileScope();
+  pf('toolMode').value = pr?.toolMode || 'gateway';
   if (pr) {
     pf('id').value = pr.id;
     pf('label').value = pr.label || '';
@@ -1739,15 +1739,29 @@ function openProfileEditor(pr, button) {
       )
     )
   );
+  updateProfileScope();
   profileDialog.showModal();
   (pr ? pf('label') : pf('id')).focus();
 }
 
 function updateProfileScope() {
+  const direct = pf('toolMode').value === 'direct';
+  if (direct) pf('scope').value = 'selected';
+  pf('scope').disabled = direct;
   $('#profile-server-fields').hidden = pf('scope').value !== 'selected';
+  $('#direct-details').hidden = !direct;
+  if (!direct) return;
+  const selection = profileForm.querySelectorAll('input[name="srv"]:checked');
+  const server = selection.length === 1 && state.servers.find(s => s.id === selection[0].value);
+  const tools = server?.directPreview || [];
+  $('#direct-preview').textContent = server ? [
+    t('profiles.preview', { count: tools.length, bytes: tools.reduce((n, t) => n + t.bytes, 0),
+      pending: server.tools.length - tools.length }),
+    ...tools.map(t => t.name)
+  ].join(' · ') : t('profiles.one');
 }
 
-pf('scope').addEventListener('change', updateProfileScope);
+profileForm.addEventListener('change', updateProfileScope);
 $('#profile-x').onclick = $('#profile-cancel').onclick = () => profileDialog.close();
 profileDialog.addEventListener('close', () => returnFocus());
 
@@ -1760,9 +1774,14 @@ profileForm.addEventListener('submit', async (e) => {
     id: pf('id').value,
     label: pf('label').value,
     description: pf('description').value,
+    toolMode: pf('toolMode').value,
     scope: pf('scope').value,
     servers
   };
+  if (payload.toolMode === 'direct' && servers.length !== 1) {
+    errNode.textContent = t('profiles.one');
+    return;
+  }
   const submit = profileForm.querySelector('[type=submit]');
   submit.disabled = true;
   try {

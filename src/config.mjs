@@ -474,12 +474,18 @@ export function profile(v) {
     throw fail('Profile scope must be "all" or "selected".');
   }
   const servers = [...new Set(array(v.servers, (x) => serverId.test(x), 'Profile servers', 40))];
+  const toolMode = v.toolMode === undefined ? 'gateway' : v.toolMode;
+  if (!['gateway', 'direct'].includes(toolMode)) throw fail('Invalid tool mode.');
+  if (toolMode === 'direct' && (v.scope !== 'selected' || servers.length !== 1)) {
+    throw fail('Direct mode requires exactly one selected connection.');
+  }
   const tok = typeof v.token === 'string' && /^[0-9a-f]{64}$/.test(v.token) ? v.token : token();
   return {
     id: v.id,
     label: limited(v.label, 'Profile label', 100) || v.id,
     description: limited(v.description, 'Profile description', 400),
     token: tok,
+    toolMode,
     scope: v.scope,
     servers: v.scope === 'all' ? [] : servers
   };

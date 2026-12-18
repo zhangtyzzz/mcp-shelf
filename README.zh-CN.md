@@ -69,6 +69,8 @@ npm start
 
 查看[上游接入示例](docs/integrations/README.zh-CN.md)，了解如何配置连接并验证工具调用。
 
+**直通模式**按原名展示一个连接的已授权工具。在**接入 Agent**中新建权限视角并选择**直通模式**，或运行 `mcp-shelf profile add native --server exa --tool-mode direct`，然后使用该视角的地址。批准可代为调用其他工具的入口前，请检查上游账号权限。
+
 导入 URL 本身就是凭据的托管端点时，保留 **加密保存远程 URL**。Shelf 把密钥留在实例的数据目录。把 Shelf JSON 备份恢复到其他实例后，需要重新输入受保护的 URL 和直接粘贴的 Token。
 
 上游 URL 可以带 `?bouquet=ptc` 等公开查询选项。凭据请在「认证方式」下单独配置。修改查询参数会重置该连接的工具授权。

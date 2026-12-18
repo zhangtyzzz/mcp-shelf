@@ -536,6 +536,7 @@ mcp-shelf profile add <id> [options]
 
 | Option | Description |
 |---|---|
+| `--tool-mode <MODE>` | gateway (default) or direct (one selected connection, original tool names). |
 | `--label <TEXT>` | Display name. |
 | `--description <TEXT>` | Where this profile is used. |
 | `--server <ID>` | Grant a connection (or a comma-separated list). (repeatable) |
@@ -556,6 +557,7 @@ mcp-shelf profile update <id> [options]
 
 | Option | Description |
 |---|---|
+| `--tool-mode <MODE>` | gateway (default) or direct (one selected connection, original tool names). |
 | `--label <TEXT>` | Display name. |
 | `--description <TEXT>` | Where this profile is used. |
 | `--server <ID>` | Replace the granted connections. (repeatable) |

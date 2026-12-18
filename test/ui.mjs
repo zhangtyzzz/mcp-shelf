@@ -232,6 +232,13 @@ try {
   await pd.getByLabel('Local Demo (demo)').waitFor();
   await pd.getByRole('button', { name: 'Save Profile' }).click();
   await profile.getByText(/No connection access/).waitFor();
+  await profile.getByRole('button', { name: 'Edit', exact: true }).click();
+  await pd.getByLabel('Tool exposure').selectOption('direct');
+  await pd.getByText('Select exactly one connection.').waitFor();
+  await pd.getByLabel('Local Demo (demo)').check();
+  await pd.getByText(/bytes/).waitFor();
+  await pd.getByRole('button', { name: 'Save Profile' }).click();
+  await profile.getByText(/demo · Direct/).waitFor();
 
   await p.setViewportSize({ width: 390, height: 844 });
   assert.equal(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);

@@ -223,6 +223,12 @@
           <label><span data-i18n="profiles.label">Display Name</span><input name="label" maxlength="100" placeholder="VPS Production"></label>
         </div>
         <label><span data-i18n="profiles.desc">Description (optional)</span><input name="description" maxlength="400" placeholder="Only search & docs tools"></label>
+        <label><span data-i18n="profiles.mode">Tool exposure</span>
+          <select name="toolMode">
+            <option value="gateway" data-i18n="profiles.gateway">Gateway</option>
+            <option value="direct" data-i18n="profiles.direct">Direct</option>
+          </select>
+        </label>
         <label><span data-i18n="profiles.scope">Connection Access</span>
           <select name="scope">
             <option value="selected" data-i18n="profiles.selectedServers">Selected connections</option>
@@ -232,6 +238,10 @@
         <div id="profile-server-fields">
           <div class="sub" data-i18n="profiles.servers">Choose the connections this profile can access.</div>
           <div id="profile-servers" class="check-grid"></div>
+        </div>
+        <div id="direct-details" hidden>
+          <p class="tip" data-i18n="profiles.directHint"></p>
+          <p class="sub mono" id="direct-preview" aria-live="polite"></p>
         </div>
         <p id="profile-error" class="err" role="alert"></p>
       </div>

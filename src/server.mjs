@@ -38,7 +38,7 @@ import {
   same,
   signature,
   token,
-  toolId
+  toolId, toolName
 } from './config.mjs';
 import { answer, Catalog, checks, createMcp, meta, safeClose } from './catalog.mjs';
 import { OAuthStore } from './oauth.mjs';
@@ -403,21 +403,39 @@ export async function launch({
     write(': connected\n\n');
   };
 
+  const profileTools = (profile, cursor) => profile?.toolMode === 'direct'
+    ? cat.directTools(profile, cursor)
+    : { tools: cat.metaTools(cfg.get().descriptions, profile) };
+
+  const resolveCall = (profile, name, args) => {
+    if (profile?.toolMode === 'direct') {
+      if (!toolName.test(name)) throw new McpError(ErrorCode.InvalidParams, 'Invalid tool name.');
+      return { tool_id: profile.servers[0] + '/' + name, arguments: args };
+    }
+    if (!checks.get(name)?.(args)) {
+      throw new McpError(ErrorCode.InvalidParams, 'Unknown meta-tool or invalid arguments.');
+    }
+    return name === 'call_tool' ? args : null;
+  };
+
   const buildMcpServer = (activeProfile) => {
     const profileId = activeProfile?.id || null;
     return createMcp(
-      () => ({ tools: cat.metaTools(cfg.get().descriptions, activeProfile) }),
+      (r) => profileTools(activeProfile, r.params?.cursor),
       async (params, extra) => {
-        const { name, arguments: a = {}, task: taskParams } = params;
-        const validate = checks.get(name);
-        if (!validate?.(a)) {
-          throw new McpError(ErrorCode.InvalidParams, 'Unknown meta-tool or invalid arguments.');
-        }
-        if (name === 'list_mcps') return answer(await cat.list(a, activeProfile));
-        if (name === 'search_tool') return answer(await cat.search(a, activeProfile));
+        const { name, arguments: args = {}, task: taskParams } = params;
+        const a = resolveCall(activeProfile, name, args);
+        if (!a) return answer(await (name === 'list_mcps' ? cat.list(args, activeProfile) : cat.search(args, activeProfile)));
         if (taskParams && typeof taskParams === 'object') {
           const created = tasks.start({
             toolId: a.tool_id,
+            visible: activeProfile?.toolMode === 'direct' ? () => {
+              const current = cfg.get().profiles.find(p => p.id === profileId && p.token === activeProfile.token);
+              const id = activeProfile.servers[0];
+              const s = cfg.get().servers.find(x => x.id === id);
+              return current?.toolMode === 'direct' && current.servers[0] === id &&
+                cat.directVisible(s, cat.states.get(id)).some(t => t.name === name);
+            } : undefined,
             profileId,
             ttl: taskParams.ttl,
             run: (signal) => cat.call(a, { signal }, activeProfile, 300_000)
@@ -427,7 +445,7 @@ export async function launch({
         return cat.call(a, extra, activeProfile);
       },
       {
-        instructions: cat.metaInstructions(activeProfile),
+        instructions: activeProfile?.toolMode === 'direct' ? undefined : cat.metaInstructions(activeProfile),
         listChanged: true,
         taskHandlers: {
           get: (id) => tasks.get(id, profileId),
@@ -755,7 +773,7 @@ export async function launch({
       const taskCancelMatch = /^\/api\/tasks\/(task_[0-9a-f]{20})\/cancel$/.exec(route);
       if (taskCancelMatch && method === 'POST') {
         try {
-          return json(200, { task: tasks.cancel(taskCancelMatch[1]) });
+          return json(200, { task: tasks.cancel(taskCancelMatch[1], null, true) });
         } catch (err) {
           throw fail(err.message, 404);
         }
@@ -969,7 +987,7 @@ export async function launch({
           }
           cfg.save({ ...now, servers: now.servers.map((s) => (s.id === id ? next : s)) });
           if (changed || old.enabled !== next.enabled) cat.invalidate(id);
-          cat.notifyIfChanged();
+          if (!cat.notifyIfChanged()) refreshToolStreams();
           return json(200, { ok: true, permissions_reset: changed });
         }
       }

@@ -43,7 +43,7 @@ export class TaskManager {
     };
   }
 
-  start({ toolId, profileId = null, ttl = DEFAULT_TTL_MS, run }) {
+  start({ toolId, profileId = null, ttl = DEFAULT_TTL_MS, visible, run }) {
     this.prune();
     let working = 0;
     for (const rec of this.tasks.values()) {
@@ -63,6 +63,7 @@ export class TaskManager {
     const rec = {
       taskId,
       toolId,
+      visible,
       profileId,
       status: 'working',
       statusMessage: `Running ${toolId}`,
@@ -105,7 +106,7 @@ export class TaskManager {
 
   get(taskId, profileId = null) {
     const rec = this.tasks.get(taskId);
-    if (!rec || (profileId && rec.profileId !== profileId)) {
+    if (!rec || (profileId && rec.profileId !== profileId) || (rec.visible && (!rec.visible() || rec.profileId !== profileId))) {
       throw new McpError(ErrorCode.InvalidParams, `Unknown task: ${taskId}`);
     }
     return this.toProtocol(rec);
@@ -113,7 +114,7 @@ export class TaskManager {
 
   async result(taskId, profileId = null, signal) {
     const rec = this.tasks.get(taskId);
-    if (!rec || (profileId && rec.profileId !== profileId)) {
+    if (!rec || (profileId && rec.profileId !== profileId) || (rec.visible && (!rec.visible() || rec.profileId !== profileId))) {
       throw new McpError(ErrorCode.InvalidParams, `Unknown task: ${taskId}`);
     }
     if (rec.status === 'working') {
@@ -131,6 +132,7 @@ export class TaskManager {
         signal?.removeEventListener('abort', onAbort);
       }
     }
+    this.get(taskId, profileId);
     return rec.result || { content: [{ type: 'text', text: rec.statusMessage || rec.status }], isError: rec.status !== 'completed' };
   }
 
@@ -138,14 +140,15 @@ export class TaskManager {
     const items = [];
     for (const rec of this.tasks.values()) {
       if (profileId && rec.profileId !== profileId) continue;
+      if (rec.visible && (!rec.visible() || rec.profileId !== profileId)) continue;
       items.push(this.toProtocol(rec));
     }
     return { tasks: items };
   }
 
-  cancel(taskId, profileId = null) {
+  cancel(taskId, profileId = null, admin = false) {
     const rec = this.tasks.get(taskId);
-    if (!rec || (profileId && rec.profileId !== profileId)) {
+    if (!rec || (profileId && rec.profileId !== profileId) || (!admin && rec.visible && (!rec.visible() || rec.profileId !== profileId))) {
       throw new McpError(ErrorCode.InvalidParams, `Unknown task: ${taskId}`);
     }
     if (rec.status === 'working') {
