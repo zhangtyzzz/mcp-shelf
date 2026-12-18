@@ -199,7 +199,7 @@ docker exec mcp-shelf node src/main.mjs doctor    # or run the CLI inside the co
 | Remote sign-in | `login`, `logout` |
 | Connections | `server list`, `server get`, `server add`, `server update`, `server enable`, `server disable`, `server remove`, `server refresh`, `server oauth`, `server oauth-reset`, `templates` |
 | Tools | `tool list`, `tool get`, `tool approve`, `tool revoke`, `tool reapprove`, `tool describe`, `tool call` |
-| Access profiles | `profile list`, `profile add`, `profile update`, `profile remove`, `profile token`, `profile rotate` |
+| Access profiles | `profile list`, `profile access`, `profile add`, `profile update`, `profile remove`, `profile token`, `profile rotate` |
 | Connect agents | `connect`, `stdio`, `token show`, `token rotate` |
 | Backup | `export`, `import`, `restore` |
 | Admin | `settings get`, `settings set`, `meta get`, `meta set`, `meta reset`, `logs`, `logs clear`, `tasks`, `tasks cancel`, `config` |
@@ -216,13 +216,11 @@ Use **Download Backup** in **Connections** to save Shelf connections, tool appro
 
 ## Access profiles and upgrades
 
-Choose **All enabled connections** or **Selected connections** for each access profile. An empty selection grants no connection access. Upgrading from v0.8.5 or earlier keeps the existing scope and credentials for each legacy profile and snapshots the original config to `config.v1.json` with mode `0600`.
+Choose the connections and [tool rules](docs/access.md) for each profile. Inherit global approvals, select specific tools, or deny every tool on a connection while keeping its assigned Skills. Run `mcp-shelf profile access <id>` to explain current access.
 
-For OAuth on `/mcp/<profile>`, use that endpoint's full URL as the resource. The consent page binds the grant to the access profile in the URL.
+For OAuth on `/mcp/<profile>`, use the full endpoint URL as the resource. The consent page binds the grant to that profile.
 
-Older releases reject the new config format at startup. To roll back, stop the gateway, save a copy of the current config, and review the snapshot for permissions or credentials revoked since the upgrade before restoring it as `config.json`. Start the old version with the restored config. Any changes made after the snapshot need to be reapplied.
-
-When rolling back to v0.8.9 or earlier, use a configuration saved before you added upstream URLs with query strings.
+On first launch, Shelf upgrades configuration v1 or v2 to v3, preserving tokens and connection scope. A private snapshot stays beside the config as `config.v1.json` or `config.v2.json`. Keep the data directory private. Backups now require format v2. Export a fresh backup after upgrading. Restoring clears Skill approvals and assignments.
 
 ## Internationalization
 

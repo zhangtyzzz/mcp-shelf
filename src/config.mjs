@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 
 export const APP_NAME = 'mcp-shelf';
 export const APP_VERSION = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
-const CONFIG_VERSION = 2;
+const CONFIG_VERSION = 3;
 export const DEFAULT_PORT = 8787;
 export const CLI_PATH = fileURLToPath(new URL('./main.mjs', import.meta.url));
 export const DEFAULT_DIR = () => path.join(os.homedir(), '.config', APP_NAME);
@@ -466,6 +466,17 @@ function prepareBearer(dir, v, previous) {
   return { bearerEnv: '', privateBearerToken: sealCredential(dir, `bearer:${v.id}`, value) };
 }
 
+// Missing connection = inherit approvals. An explicit empty list denies every
+// tool on that connection, independently of the profile's Skill assignments.
+function normalizeToolGrants(value = {}) {
+  if (!rec(value) || Object.keys(value).length > 40) throw fail('Invalid profile tool grants.');
+  const entries = Object.entries(value).map(([id, names]) => {
+    if (!serverId.test(id) || !Array.isArray(names)) throw fail('Invalid connection tool selection.');
+    return [id, [...new Set(array(names, name => toolName.test(name), 'Profile tool names', 500))].sort()];
+  });
+  return Object.fromEntries(entries);
+}
+
 export function profile(v) {
   if (!rec(v) || typeof v.id !== 'string' || !serverId.test(v.id)) {
     throw fail('Profile ID must start with a lowercase letter and contain only a-z, 0-9, -, _.');
@@ -485,6 +496,7 @@ export function profile(v) {
     label: limited(v.label, 'Profile label', 100) || v.id,
     description: limited(v.description, 'Profile description', 400),
     token: tok,
+    toolGrants: normalizeToolGrants(v.toolGrants),
     skillIds: [...new Set(array(v.skillIds, id => /^[a-z0-9-]{1,64}-[a-f0-9]{24}$/.test(id), 'Skill IDs', 64))],
     toolMode,
     scope: v.scope,
@@ -593,7 +605,7 @@ export function openConfig(dir) {
   if (process.platform !== 'win32') fs.chmodSync(file, 0o600);
   const raw = JSON.parse(fs.readFileSync(file, 'utf8'));
   if (
-    (raw.version !== 1 && raw.version !== CONFIG_VERSION) ||
+    ![1, 2, CONFIG_VERSION].includes(raw.version) ||
     !/^[0-9a-f]{64}$/.test(raw.token || '') ||
     !Array.isArray(raw.servers) ||
     raw.servers.length > 40
@@ -615,6 +627,7 @@ export function openConfig(dir) {
         const legacyServers = array(entry.servers, (x) => serverId.test(x), 'Profile servers', 40);
         return profile({ ...entry, scope: legacyServers.length ? 'selected' : 'all' });
       }
+      if (raw.version === CONFIG_VERSION && !rec(entry?.toolGrants)) throw fail('Missing profile tool grants.');
       return profile(entry);
     }),
     servers: raw.servers.map(source)
@@ -656,10 +669,10 @@ export function openConfig(dir) {
       cfg = next;
     }
   };
-  if (raw.version === 1) {
+  if (raw.version < CONFIG_VERSION) {
     // Keep the original inode so a downgrade has an exact, private snapshot.
     try {
-      fs.linkSync(file, path.join(dir, 'config.v1.json'));
+      fs.linkSync(file, path.join(dir, 'config.v' + raw.version + '.json'));
     } catch (e) {
       if (e.code !== 'EEXIST') throw e;
     }
@@ -669,7 +682,7 @@ export function openConfig(dir) {
 }
 
 const BACKUP_FORMAT = 'mcp-shelf-backup';
-const BACKUP_VERSION = 1;
+const BACKUP_VERSION = 2;
 
 export function createBackup(config) {
   return {
@@ -693,7 +706,7 @@ export function restoreBackup(backup, current) {
   }
   const servers = backup.servers.map(source);
   const profiles = backup.profiles.map((entry) => {
-    if (!rec(entry)) throw fail('Invalid access profile in backup.');
+    if (!rec(entry) || !rec(entry.toolGrants)) throw fail('Invalid access profile in backup.');
     const existing = current.profiles.find((item) => item.id === entry.id);
     return profile({ ...entry, skillIds: [], token: existing?.token });
   });

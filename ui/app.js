@@ -1349,6 +1349,9 @@ function clients() {
           {},
           el('h3', {}, pr.label),
           el('div', { class: 'sub mono' }, `${pr.id} · ${scopeLabel} · ${t('profiles.' + pr.toolMode)}`),
+          Object.keys(pr.toolGrants || {}).length || pr.skillIds.length
+            ? el('div', { class: 'sub' }, t('profiles.saved', { count: Object.keys(pr.toolGrants || {}).length, skills: pr.skillIds.length }))
+            : null,
           pr.description ? el('p', {}, pr.description) : null,
           tokOut
         )
@@ -1755,6 +1758,90 @@ const profileForm = $('#profile-form');
 const pf = (name) => profileForm.elements.namedItem(name);
 let editingProfile = null;
 
+// Draft rules stay independent of connection selection and never infer
+// inheritance from an empty list or a temporarily unavailable catalog.
+let grantRows = [];
+function connectionGrant(server, grants) {
+  const configured = Object.hasOwn(grants, server.id);
+  const selected = new Set(configured ? grants[server.id] : []);
+  let activeMode, available;
+  const label = t('profiles.policy', { server: server.id });
+  const policy = el('select', { 'aria-label': label },
+    ...['inherit', 'custom', 'none'].map(key => el('option', { value: key }, t('profiles.' + key))));
+  policy.value = !configured ? 'inherit' : selected.size ? 'custom' : 'none';
+  const mode = pill('');
+  const count = el('span', { class: 'sub' });
+  const summary = el('summary', {}, el('b', {}, server.label + ' (' + server.id + ')'), count, mode);
+  const message = el('div', { class: 'sub', 'aria-live': 'polite' });
+  const picker = el('div', { class: 'grant-picker' });
+  const row = el('details', { class: 'grant-row' }, summary,
+    el('div', { class: 'grant-body' }, policy, message, picker));
+  const allows = name => policy.value === 'inherit' || (policy.value === 'custom' && selected.has(name));
+  const names = () => [...new Set([...available, ...selected])].sort();
+  let ready = false;
+
+  function update() {
+    if (activeMode !== pf('toolMode').value) {
+      activeMode = pf('toolMode').value;
+      const tools = activeMode === 'direct' ? server.directPreview : server.gatewayPreview;
+      available = new Set((tools || server.directPreview).map(tool => tool.name));
+      picker.replaceChildren();
+      ready = false;
+    }
+    const choice = policy.value;
+    mode.textContent = t('profiles.' + choice);
+    mode.className = 'pill' + (choice === 'inherit' ? '' : ' warn');
+    count.textContent = t('profiles.count', {
+      allowed: [...available].filter(allows).length, total: available.size
+    });
+    const custom = choice === 'custom';
+    picker.hidden = !custom;
+    message.hidden = custom && selected.size > 0;
+    message.textContent = t(custom ? 'profiles.noSelection' : 'profiles.' + choice + 'Hint');
+    if (!custom || ready || !row.open) return;
+    ready = true;
+    const filter = el('input', { type: 'search', placeholder: t('profiles.filter'), 'aria-label': t('profiles.filter') });
+    filter.onkeydown = e => { if (e.key === 'Enter') e.preventDefault(); };
+    const list = el('div', { class: 'grant-list' });
+    const emptyRow = el('span', { class: 'sub' }, t('profiles.noMatch'));
+    const items = names().map(name => {
+      const box = el('input', { type: 'checkbox', value: name, checked: selected.has(name) });
+      box.onchange = () => {
+        if (box.checked) selected.add(name);
+        else selected.delete(name);
+      };
+      const item = el('label', { class: 'check' }, box, el('span', { class: 'mono' }, name),
+        available.has(name) ? null : pill(t('profiles.unavailable'), 'warn'));
+      return { name, box, item };
+    });
+    function match() {
+      const query = filter.value.trim().toLowerCase();
+      for (const { name, item } of items) item.hidden = !name.toLowerCase().includes(query);
+      emptyRow.hidden = items.some(({ item }) => !item.hidden);
+    }
+    filter.oninput = match;
+    list.append(...items.map(({ item }) => item), emptyRow);
+    function changeAll(checked) {
+      for (const { name, box, item } of items) {
+        if (item.hidden || (checked && !available.has(name))) continue;
+        box.checked = checked;
+        box.onchange();
+      }
+      updateProfileScope();
+    }
+    picker.append(filter, actions(
+      btn(t('profiles.allNow'), () => changeAll(true), 'mini'),
+      btn(t('profiles.clearTools'), () => changeAll(false), 'mini')
+    ), list);
+    match();
+  }
+  row.ontoggle = update;
+  return {
+    id: server.id, row, update, allows,
+    value: () => policy.value === 'inherit' ? undefined : policy.value === 'none' ? [] : [...selected].sort()
+  };
+}
+
 function openProfileEditor(pr, button) {
   editingProfile = pr;
   rememberOrigin(button);
@@ -1780,6 +1867,12 @@ function openProfileEditor(pr, button) {
       )
     )
   );
+  const filter = $('#profile-connection-filter');
+  filter.hidden = state.servers.length < 6;
+  filter.onkeydown = e => { if (e.key === 'Enter') e.preventDefault(); };
+  filter.oninput = updateProfileScope;
+  grantRows = state.servers.map(s => connectionGrant(s, pr?.toolGrants || {}));
+  $('#grant-rows').replaceChildren(...grantRows.map(g => g.row));
   const options = state.skills.filter(x => x.state === 'approved' || pr?.skillIds.includes(x.id));
   $('#profile-skills-section').hidden = !options.length;
   $('#profile-skills').replaceChildren(...options.map(x => el('label', { class: 'check' },
@@ -1796,10 +1889,21 @@ function updateProfileScope() {
   pf('scope').disabled = direct;
   $('#profile-server-fields').hidden = pf('scope').value !== 'selected';
   $('#direct-details').hidden = !direct;
+  const selected = new Set([...profileForm.querySelectorAll('input[name="srv"]:checked')].map(x => x.value));
+  const query = $('#profile-connection-filter').value.trim().toLowerCase();
+  const labels = $('#profile-servers').children;
+  for (const [index, grant] of grantRows.entries()) {
+    const filtered = !labels[index].textContent.toLowerCase().includes(query);
+    labels[index].hidden = filtered;
+    grant.row.hidden = filtered || (pf('scope').value !== 'all' && !selected.has(grant.id));
+    if (!grant.row.hidden) grant.update();
+  }
+  $('#profile-no-results').hidden = !query || [...labels].some(label => !label.hidden);
+  $('#profile-grants').hidden = !grantRows.some(g => !g.row.hidden);
   if (!direct) return;
-  const selection = profileForm.querySelectorAll('input[name="srv"]:checked');
-  const server = selection.length === 1 && state.servers.find(s => s.id === selection[0].value);
-  const tools = server?.directPreview || [];
+  const server = selected.size === 1 && state.servers.find(s => selected.has(s.id));
+  const grant = server && grantRows.find(g => g.id === server.id);
+  const tools = grant ? server.directPreview.filter(tool => grant.allows(tool.name)) : [];
   $('#direct-preview').textContent = server ? [
     t('profiles.preview', { count: tools.length, bytes: tools.reduce((n, t) => n + t.bytes, 0),
       pending: server.tools.length - tools.length }),
@@ -1816,7 +1920,14 @@ profileForm.addEventListener('submit', async (e) => {
   const errNode = $('#profile-error');
   errNode.textContent = '';
   const servers = [...profileForm.querySelectorAll('input[name="srv"]:checked')].map((x) => x.value);
+  const toolGrants = { ...editingProfile?.toolGrants };
+  for (const grant of grantRows) {
+    const names = grant.value();
+    if (names === undefined) delete toolGrants[grant.id];
+    else toolGrants[grant.id] = names;
+  }
   const payload = {
+    toolGrants,
     id: pf('id').value,
     label: pf('label').value,
     description: pf('description').value,
@@ -1833,6 +1944,8 @@ profileForm.addEventListener('submit', async (e) => {
   submit.disabled = true;
   try {
     if (editingProfile) {
+      const { scope, servers, toolMode, toolGrants = {}, skillIds = [] } = editingProfile;
+      payload.expectedAccess = { scope, servers, toolMode, toolGrants, skillIds };
       await request('profiles/' + editingProfile.id, 'PUT', payload);
     } else {
       await request('profiles', 'POST', payload);
@@ -1844,7 +1957,14 @@ profileForm.addEventListener('submit', async (e) => {
     toast(t('toast.profileSaved'));
   } catch (err) {
     if (err.handled) return;
-    if (profileDialog.open) errNode.textContent = err.message;
+    if (editingProfile && err.status === 409) {
+      errNode.replaceChildren(t('profiles.conflict'), asyncBtn(t('profiles.refresh'), async () => {
+        await load();
+        profileDialog.close();
+        render();
+      }, 'mini'));
+      errNode.scrollIntoView({ block: 'nearest' });
+    } else if (profileDialog.open) errNode.textContent = err.message;
     else toast(err.message, true);
   } finally {
     submit.disabled = false;

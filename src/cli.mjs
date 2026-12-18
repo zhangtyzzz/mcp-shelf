@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync, spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
+import { accessRules } from './access.mjs';
 import { parseArgs } from 'node:util';
 import {
   APP_VERSION,
@@ -203,11 +204,40 @@ async function findProfile(client, id) {
 
 const profileEndpoint = (st, id) => (id ? `${st.remoteEndpoint}/${id}` : st.remoteEndpoint);
 
+const grantOptions = {
+  'only-tool': { type: 'string', multiple: true, value: 'SERVER/TOOL', desc: 'Replace the selection for each named connection with these approved tools.' },
+  'no-tools': { type: 'string', multiple: true, value: 'SERVER', desc: 'Deny all tools on this connection. Assigned Skills remain independent.' }
+};
+
+function editGrants(values, initial = {}) {
+  const grants = new Map(Object.entries(initial));
+  const changes = new Map();
+  for (const id of values['only-tool'] || []) {
+    const [server, name] = splitToolId(id);
+    if (!changes.has(server)) changes.set(server, []);
+    changes.get(server).push(name);
+  }
+  for (const key of ['no-tools', 'inherit-tools']) {
+    for (const id of values[key] || []) {
+      checkId(id);
+      if (changes.has(id)) throw usageError('Choose one tool rule per connection.');
+      changes.set(id, key === 'no-tools' ? [] : null);
+    }
+  }
+  if (!changes.size) return undefined;
+  for (const [id, names] of changes) {
+    if (names === null) grants.delete(id);
+    else grants.set(id, names);
+  }
+  return Object.fromEntries(grants);
+}
+
 function profileSummary(st, p) {
   return {
     id: p.id,
     label: p.label,
     description: p.description,
+    toolGrants: p.toolGrants,
     skillIds: p.skillIds,
     toolMode: p.toolMode,
     scope: p.scope,
@@ -1570,11 +1600,30 @@ export const COMMANDS = [
           ? table(rows, [
               ['ID', (p) => p.id],
               ['MODE', (p) => p.toolMode],
+              ['RESTRICTED', (p) => Object.keys(p.toolGrants).join(',') || '-'],
               ['SCOPE', (p) => (p.scope === 'all' ? 'all' : p.servers.join(',') || '(none)')],
               ['ENDPOINT', (p) => p.endpoint]
             ])
           : lines('No access profiles. The main gateway token reaches every enabled connection.', nextBlock([`${BIN} profile add <id> --server <connection>`]))
       };
+    }
+  },
+  {
+    name: 'profile access',
+    group: 'profiles',
+    summary: 'Explain effective tool and Skill access using the current catalog without calling upstreams.',
+    args: [{ name: 'id', required: true }],
+    examples: [`${BIN} profile access laptop --json`],
+    async run(ctx) {
+      const id = checkId(ctx.positionals[0], 'profile');
+      const data = await ctx.client().api('GET', 'profiles/' + id + '/access');
+      const rows = [
+        ...data.connections.flatMap(s => s.tools.map(t => [s.id + '/' + t.name, s.rule, t.decision])),
+        ...data.skills.map(s => [s.id, 'skill', s.decision])
+      ];
+      return { data, text: lines(id + ' (' + data.mode + ')', rows.length
+        ? table(rows, [['ITEM', r => r[0]], ['RULE', r => r[1]], ['ACCESS', r => r[2]]])
+        : 'No tools or Skills in the current catalog.') };
     }
   },
   {
@@ -1584,6 +1633,7 @@ export const COMMANDS = [
     details: 'Prints the new token once. Without --all or --server the profile grants no connection.',
     args: [{ name: 'id', required: true }],
     options: {
+      ...grantOptions,
       skill: { type: 'string', multiple: true, value: 'ID', desc: 'Set the approved Skills for this profile.' },
       'tool-mode': { type: 'string', value: 'MODE', desc: 'gateway (default) or direct (one selected connection, original tool names).' },
       label: { type: 'string', value: 'TEXT', desc: 'Display name.' },
@@ -1600,6 +1650,7 @@ export const COMMANDS = [
       if (v.all && servers.length) throw usageError('Use either --all or --server.');
       const r = await client.api('POST', 'profiles', {
         id,
+        toolGrants: editGrants(v),
         skillIds: v.skill,
         toolMode: v['tool-mode'],
         label: v.label,
@@ -1623,14 +1674,16 @@ export const COMMANDS = [
   {
     name: 'profile update',
     group: 'profiles',
-    summary: 'Change a profile label, description or connection scope (token unchanged).',
+    summary: 'Change profile access, tool rules or metadata without rotating the token.',
     args: [{ name: 'id', required: true }],
     options: {
+      ...grantOptions,
       skill: { type: 'string', multiple: true, value: 'ID', desc: 'Set the approved Skills for this profile.' },
       'tool-mode': { type: 'string', value: 'MODE', desc: 'gateway (default) or direct (one selected connection, original tool names).' },
       label: { type: 'string', value: 'TEXT', desc: 'Display name.' },
       description: { type: 'string', value: 'TEXT', desc: 'Where this profile is used.' },
       server: { type: 'string', multiple: true, value: 'ID', desc: 'Replace the granted connections.' },
+      'inherit-tools': { type: 'string', multiple: true, value: 'SERVER', desc: 'Remove the restriction on that connection, including for future approvals.' },
       'clear-skills': { type: 'boolean', desc: 'Remove all Skill assignments.' },
       'add-server': { type: 'string', multiple: true, value: 'ID', desc: 'Grant another connection.' },
       'remove-server': { type: 'string', multiple: true, value: 'ID', desc: 'Stop granting a connection.' },
@@ -1644,6 +1697,8 @@ export const COMMANDS = [
       const p = await findProfile(client, ctx.positionals[0]);
       if (v.all && (v.selected || v.server || v['add-server'] || v['remove-server'])) throw usageError('--all cannot be combined with connection selections.');
       const payload = {};
+      const grants = editGrants(v, p.toolGrants);
+      if (grants) payload.toolGrants = grants;
       if (v.skill && v['clear-skills']) throw usageError('Use either --skill or --clear-skills.');
       if (v.skill || v['clear-skills']) payload.skillIds = v.skill || [];
       if (v['tool-mode'] !== undefined) payload.toolMode = v['tool-mode'];
@@ -1662,7 +1717,7 @@ export const COMMANDS = [
         payload.servers = servers;
       }
       if (!Object.keys(payload).length) throw usageError('Nothing to change.', `See \`${BIN} help profile update\`.`);
-      await client.api('PUT', 'profiles/' + p.id, payload);
+      await client.api('PUT', 'profiles/' + p.id, { ...payload, expectedAccess: accessRules(p) });
       const st = await client.state({ fresh: true });
       const next = profileSummary(st, st.profiles.find((x) => x.id === p.id));
       return {

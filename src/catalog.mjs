@@ -1,3 +1,4 @@
+import { currentProfile, drifted, profileAllows, profileAllowsTool, skillDecision, toolDecision } from './access.mjs';
 import { createHash } from 'node:crypto';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -136,7 +137,6 @@ async function connectSse(client, transport, options) {
   }
 }
 
-const allowed = (s, t) => s.allowlist.includes(t.name);
 const text = (v, n) => (typeof v === 'string' ? v.slice(0, n) : '');
 
 function sanitizeIcons(raw) {
@@ -190,8 +190,7 @@ function missingEnvKeysFor(s) {
 
 const hasPrivateCredentials = (s) => Boolean(s.privateEndpoint || s.privateBearerToken || s.privateHeaders);
 
-const profileAllows = (profile, sid) =>
-  !profile || profile.scope === 'all' || (profile.scope === 'selected' && profile.servers.includes(sid));
+const approvedNames = (s, profile) => s.allowlist.filter(name => profileAllowsTool(profile, s.id, name));
 
 const SENSITIVE_KEY = /token|secret|password|passwd|api[_-]?key|authorization|cookie|credential/i;
 const SEARCH_SCHEMA_BUDGET = 16_384;
@@ -286,18 +285,28 @@ export class Catalog {
     this.reaper.unref();
   }
 
-  isDrifted(s, t) {
-    if (!allowed(s, t)) return false;
-    const locked = s.approvedHashes?.[t.name];
-    return Boolean(locked && t.schemaHash && locked !== t.schemaHash);
+  isUsable(s, t, profile = null) {
+    return toolDecision(this.cfg.get(), profile, s, t) === 'allowed';
   }
 
-  isUsable(s, t) {
-    if (!allowed(s, t)) return false;
-    if (this.cfg.get().settings?.strictSchemaDrift !== false && this.isDrifted(s, t)) {
-      return false;
-    }
-    return true;
+  accessReport(profile) {
+    const config = this.cfg.get();
+    const connections = config.servers.filter(s => profileAllows(profile, s.id)).map(s => {
+      const state = this.states.get(s.id);
+      const tools = new Map(state?.tools.map(t => [t.name, t]));
+      const names = new Set([...tools.keys(), ...s.allowlist, ...(Object.hasOwn(profile.toolGrants, s.id) ? profile.toolGrants[s.id] : [])]);
+      return {
+        id: s.id,
+        rule: Object.hasOwn(profile.toolGrants, s.id) ? (profile.toolGrants[s.id].length ? 'selected' : 'none') : 'inherit',
+        tools: [...names].sort().map(name => {
+          const decision = toolDecision(config, profile, s, tools.get(name) || { name });
+          const unavailable = !tools.has(name) || (profile.toolMode === 'direct' && state?.status !== 'ready');
+          return { name, decision: decision === 'allowed' && unavailable ? 'unavailable' : decision };
+        })
+      };
+    });
+    const skills = profile.skillIds.map(id => ({ id, decision: skillDecision(config, profile, id) }));
+    return { id: profile.id, mode: profile.toolMode, connections, skills };
   }
 
   currentHash(serverId, toolNameStr) {
@@ -332,9 +341,18 @@ export class Catalog {
     return () => this.listeners.delete(fn);
   }
 
-  directVisible(server, state) {
+  // Long-running operations must recheck the current profile after every await.
+  canCall(profile, id, name) {
+    const config = this.cfg.get();
+    const server = config.servers.find(s => s.id === id);
+    const t = this.states.get(id)?.tools.find(t => t.name === name);
+    return toolDecision(config, currentProfile(config, profile), server, t || { name }) === 'allowed';
+  }
+
+  directVisible(server, state, profile = null) {
     if (!server?.enabled || state?.status !== 'ready' || state.invalid) return [];
-    return state.tools.filter(t => allowed(server, t) && !this.isDrifted(server, t))
+    const config = this.cfg.get();
+    return state.tools.filter(t => toolDecision(config, profile, server, t, 'direct') === 'allowed')
       .sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
   }
 
@@ -342,15 +360,15 @@ export class Catalog {
     const id = profile.servers[0];
     const [[, state] = []] = await this.scoped(id, profile);
     const cfg = this.cfg.get();
-    const current = cfg.profiles.find(p => p.id === profile.id && p.token === profile.token);
+    const current = currentProfile(cfg, profile);
     if (current?.toolMode !== 'direct' || current.servers[0] !== id) {
       throw new McpError(ErrorCode.InvalidRequest, 'Profile changed. Reconnect.');
     }
     const server = cfg.servers.find(s => s.id === id);
-    if (server?.enabled && server.allowlist.length && state?.status !== 'ready') {
+    if (server?.enabled && approvedNames(server, current).length && state?.status !== 'ready') {
       throw new McpError(ErrorCode.InternalError, 'Upstream unavailable. Retry discovery.');
     }
-    const items = this.directVisible(server, state);
+    const items = this.directVisible(server, state, current);
     const version = this.fingerprint(profile);
     const offset = cursor === undefined ? 0 : Number(String(cursor).split('.')[1]);
     if (cursor !== undefined && (!Number.isSafeInteger(offset) || offset < 1 ||
@@ -374,7 +392,7 @@ export class Catalog {
     if (profile?.toolMode === 'direct') {
       const id = profile.servers[0];
       const s = this.cfg.get().servers.find(x => x.id === id);
-      const visible = this.directVisible(s, this.states.get(id)).map(t => [t.name, t.schemaHash]);
+      const visible = this.directVisible(s, this.states.get(id), profile).map(t => [t.name, t.schemaHash]);
       return createHash('sha256').update(JSON.stringify(['direct', profile.id, id, visible])).digest('hex');
     }
     const c = this.cfg.get();
@@ -386,7 +404,7 @@ export class Catalog {
           id: s.id,
           label: s.label,
           description: s.description,
-          allowlist: [...s.allowlist].sort()
+          allowlist: approvedNames(s, profile).sort()
         }))
         .sort((a, b) => a.id.localeCompare(b.id, 'en'))
     };
@@ -412,7 +430,7 @@ export class Catalog {
   serverReminder(maxChars = 1400, profile = null) {
     const active = this.cfg
       .get()
-      .servers.filter((s) => s.enabled && s.allowlist.length > 0 && profileAllows(profile, s.id));
+      .servers.filter((s) => s.enabled && approvedNames(s, profile).length > 0);
     if (!active.length) return '';
 
     const heading = 'Connected MCP servers:';
@@ -420,7 +438,7 @@ export class Catalog {
     const overflow = (shown) =>
       shown < active.length ? `\n- (+${active.length - shown} more servers; call list_mcps)` : '';
     const details = preview.map((s) => {
-      const count = s.allowlist.length;
+      const count = approvedNames(s, profile).length;
       const word = count === 1 ? 'tool' : 'tools';
       const desc = cleanMsg(s.description || (s.label !== s.id ? s.label : ''), 120);
       const line = `- ${s.id} (${count} ${word})`;
@@ -754,7 +772,7 @@ export class Catalog {
           inputSchema: t.inputSchema,
           outputSchema: t.outputSchema,
           schemaHash: t.schemaHash,
-          schemaDrifted: this.isDrifted(s, t)
+          schemaDrifted: drifted(s, t)
         }
       : row;
   }
@@ -774,6 +792,7 @@ export class Catalog {
         error: s.enabled ? r?.error || null : null,
         oauthStatus: s.authMode === 'oauth' ? this.oauthStore?.getStatus(s.id) || 'required' : null,
         missingEnvKeys: missingEnvKeysFor(s),
+        gatewayPreview: (r?.tools || []).filter(t => this.isUsable(s, t)).map(({ name }) => ({ name })),
         directPreview: this.directVisible(s, r).map(({ name, title, description, inputSchema, outputSchema, annotations }) =>
           ({ name, bytes: jsz({ name, title, description, inputSchema, outputSchema, annotations }) })),
         tools: r?.tools.map((t) => (toolNamesOnly ? { name: t.name } : this.view(s, t, true))) || []
@@ -786,10 +805,13 @@ export class Catalog {
       this.cfg
         .get()
         .servers.filter(
-          (s) => s.enabled && s.allowlist.length && profileAllows(profile, s.id) && (!id || s.id === id)
+          (s) => s.enabled && (!id || s.id === id) && approvedNames(s, profile).length
         )
         .map((s) => this.refresh(s))
     );
+    if (profile && currentProfile(this.cfg.get(), profile) !== profile) {
+      throw new McpError(ErrorCode.InvalidRequest, 'Profile changed. Refresh discovery.');
+    }
     return this.cfg
       .get()
       .servers.filter((s) => s.enabled && profileAllows(profile, s.id) && (!id || s.id === id))
@@ -801,7 +823,7 @@ export class Catalog {
     const list = await this.scoped(server_id, profile);
     const out = {
       servers: list.slice(offset, offset + limit).map(([s, r]) => {
-        const tools = r?.tools.filter((t) => this.isUsable(s, t)) || [];
+        const tools = r?.tools.filter((t) => this.isUsable(s, t, profile)) || [];
         return {
           id: s.id,
           label: s.label,
@@ -844,7 +866,7 @@ export class Catalog {
     const rows = await this.scoped(id || server_id, profile);
     if (id) {
       const [s, r] = rows[0] || [];
-      const t = r?.tools.find((t) => this.isUsable(s, t) && s.id + '/' + t.name === tool_id);
+      const t = r?.tools.find((t) => this.isUsable(s, t, profile) && s.id + '/' + t.name === tool_id);
       const out = {
         matches: t ? [this.view(s, t, true)] : [],
         total: t ? 1 : 0,
@@ -884,7 +906,7 @@ export class Catalog {
     const ranked = [];
     for (const [s, r] of rows) {
       for (const t of r?.tools || []) {
-        if (!this.isUsable(s, t)) continue;
+        if (!this.isUsable(s, t, profile)) continue;
         const baseRow = this.view(s, t, false);
         const n = norm(baseRow.tool_id + ' ' + s.label + ' ' + (t.title || ''));
         const d = norm(baseRow.description + ' ' + s.description);
@@ -956,9 +978,8 @@ export class Catalog {
     const [id, n] = tool_id.split('/');
     const entry = () => this.cfg.get().servers.find((s) => s.id === id);
     const profileStillAllows = () => {
-      if (!profile) return true;
-      const current = this.cfg.get().profiles.find((pr) => pr.id === profile.id && pr.token === profile.token);
-      return current !== undefined && current.toolMode === profile.toolMode && profileAllows(current, id);
+      const current = currentProfile(this.cfg.get(), profile);
+      return current !== undefined && profileAllowsTool(current, id, n);
     };
     const s = entry();
     const allowed = profileStillAllows();
@@ -1027,7 +1048,7 @@ export class Catalog {
         });
         return blocked();
       }
-      if (requireAllowlist && (profile?.toolMode === 'direct' || this.cfg.get().settings?.strictSchemaDrift !== false) && this.isDrifted(curr, t)) {
+      if (requireAllowlist && !this.canCall(profile, id, n)) {
         this.record({
           source,
           action: 'call_tool',
@@ -1079,8 +1100,7 @@ export class Catalog {
         r.inflight--;
         r.lastUsed = Date.now();
       }
-      if (profile?.toolMode === 'direct' && (!profileStillAllows() || r.invalid ||
-          !entry()?.enabled || !entry().allowlist.includes(n) || this.isDrifted(entry(), t))) return blocked();
+      if (requireAllowlist && (r.invalid || !this.canCall(profile, id, n))) return blocked();
       if (jsz(result) > 512_000) {
         this.record({
           source,

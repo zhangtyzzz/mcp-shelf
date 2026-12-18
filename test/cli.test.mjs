@@ -142,6 +142,12 @@ test('CLI drives every workbench action against a local gateway', { timeout: 60_
   assert.equal(prof.endpoint, app.url + '/mcp/laptop');
   assert.deepEqual(prof.servers, ['demo']);
   assert.equal(prof.toolMode, 'gateway');
+  const grant = async (...opts) => (await run(['profile','update','laptop',...opts,'--json'])).json();
+  assert.deepEqual((await grant('--only-tool','demo/echo')).toolGrants,{demo:['echo']});
+  const accessReport = (await run(['profile','access','laptop','--json'])).json();
+  assert.equal(accessReport.connections[0].tools.find(t => t.name === 'add').decision,'excluded');
+  assert.deepEqual((await grant('--no-tools','demo')).toolGrants,{demo:[]});
+  assert.deepEqual((await grant('--inherit-tools','demo')).toolGrants,{});
   const direct = (await run(['profile', 'update', 'laptop', '--tool-mode', 'direct', '--json'])).json();
   assert.equal(direct.toolMode, 'direct');
   await run(['profile', 'update', 'laptop', '--tool-mode', 'gateway']);

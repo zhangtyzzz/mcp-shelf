@@ -120,6 +120,8 @@ test('remote static Skills require both approvals and the source connection', as
   const {entry,profile:reader} = await f.publish('inner');
   const {uri} = entry;
   assert.equal((await f.rpc(reader,'resources/read',{uri})).contents[0].text,markdown);
+  await f.api('profiles/reader',{toolGrants:{inner:[]}},200,'PUT');
+  assert.equal((await f.rpc(reader,'resources/read',{uri})).contents[0].text,markdown);
   await f.api('profiles/reader',{servers:[]},200,'PUT');
   assert.deepEqual((await f.rpc(reader,'skills/list')).skills,[]);
   await f.api('profiles/reader',{servers:['inner']},200,'PUT');

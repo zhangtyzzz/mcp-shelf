@@ -1423,3 +1423,69 @@ dialog header small {
     flex-wrap: wrap;
   }
 }
+
+/* Access profiles: keep long connection names and tool lists inside the sheet. */
+#profile-form .form-inner {
+  grid-template-columns: minmax(0, 1fr);
+  overflow-wrap: anywhere;
+}
+#profile-form .check {
+  min-width: 0;
+  white-space: normal;
+  min-height: 28px;
+}
+#profile-form .check-grid,
+.grant-list {
+  max-height: 24vh;
+  overflow: auto;
+}
+.grant-row {
+  background: var(--glass);
+  border: 1px solid var(--glass-border);
+  border-radius: var(--radius-sm);
+}
+.grant-row + .grant-row {
+  margin-top: 6px;
+}
+.grant-row[open] {
+  border-color: var(--accent-border);
+}
+.grant-row summary {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  padding: 12px;
+  font-size: 13px;
+  cursor: pointer;
+}
+.grant-row summary::-webkit-details-marker { display: none; }
+.grant-row summary::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-right: 1.5px solid var(--accent);
+  border-bottom: 1.5px solid var(--accent);
+  transform: rotate(-45deg);
+}
+.grant-row[open] summary::before { transform: rotate(45deg); }
+.grant-row summary b { flex: 1 1 150px; }
+.grant-body,
+.grant-picker,
+.grant-list {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+}
+.grant-body { padding: 0 12px 12px; }
+.grant-list { gap: 2px; }
+.grant-list .check {
+  padding: 5px;
+  border-radius: 6px;
+}
+.grant-list .check:hover { background: var(--accent-soft); }
+#direct-preview { max-height: 12vh; overflow: auto; }
+@media (max-width: 610px) {
+  .grant-row summary b { flex-basis: calc(100% - 24px); }
+  #profile-form .check { min-height: 36px; }
+}

@@ -598,6 +598,18 @@ mcp-shelf profile list
 mcp-shelf profile list
 ```
 
+### `mcp-shelf profile access`
+
+Explain effective tool and Skill access using the current catalog without calling upstreams.
+
+```sh
+mcp-shelf profile access <id>
+```
+
+```sh
+mcp-shelf profile access laptop --json
+```
+
 ### `mcp-shelf profile add`
 
 Create an access profile with its own endpoint and token, scoped to selected connections. Prints the new token once. Without --all or --server the profile grants no connection.
@@ -608,6 +620,8 @@ mcp-shelf profile add <id> [options]
 
 | Option | Description |
 |---|---|
+| `--only-tool <SERVER/TOOL>` | Replace the selection for each named connection with these approved tools. (repeatable) |
+| `--no-tools <SERVER>` | Deny all tools on this connection. Assigned Skills remain independent. (repeatable) |
 | `--skill <ID>` | Set the approved Skills for this profile. (repeatable) |
 | `--tool-mode <MODE>` | gateway (default) or direct (one selected connection, original tool names). |
 | `--label <TEXT>` | Display name. |
@@ -622,7 +636,7 @@ mcp-shelf profile add vps --all --label "Build VPS"
 
 ### `mcp-shelf profile update`
 
-Change a profile label, description or connection scope (token unchanged).
+Change profile access, tool rules or metadata without rotating the token.
 
 ```sh
 mcp-shelf profile update <id> [options]
@@ -630,11 +644,14 @@ mcp-shelf profile update <id> [options]
 
 | Option | Description |
 |---|---|
+| `--only-tool <SERVER/TOOL>` | Replace the selection for each named connection with these approved tools. (repeatable) |
+| `--no-tools <SERVER>` | Deny all tools on this connection. Assigned Skills remain independent. (repeatable) |
 | `--skill <ID>` | Set the approved Skills for this profile. (repeatable) |
 | `--tool-mode <MODE>` | gateway (default) or direct (one selected connection, original tool names). |
 | `--label <TEXT>` | Display name. |
 | `--description <TEXT>` | Where this profile is used. |
 | `--server <ID>` | Replace the granted connections. (repeatable) |
+| `--inherit-tools <SERVER>` | Remove the restriction on that connection, including for future approvals. (repeatable) |
 | `--clear-skills` | Remove all Skill assignments. |
 | `--add-server <ID>` | Grant another connection. (repeatable) |
 | `--remove-server <ID>` | Stop granting a connection. (repeatable) |

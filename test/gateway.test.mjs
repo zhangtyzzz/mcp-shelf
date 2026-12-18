@@ -214,7 +214,7 @@ test('profile scopes migrate with existing tokens and empty selections stay clos
  const backup = path.join(dir, 'config.v1.json');
  assert.equal(fs.readFileSync(backup, 'utf8'), original);
  if (process.platform !== 'win32') assert.equal(fs.statSync(backup).mode & 0o777, 0o600);
- assert.equal(app.config.get().version, 2);
+ assert.equal(app.config.get().version, 3);
  assert.equal(app.config.get().token, legacy.token);
  assert.deepEqual(app.config.get().profiles.map(p => [p.scope, p.token]), [
   ['all', legacy.profiles[0].token], ['selected', legacy.profiles[1].token]
@@ -853,7 +853,7 @@ test('manual connections and Shelf backup restore with refresh, playground, logs
  await f.api('descriptions','PUT',{search_tool:'Backed-up search description'});
  const backup = await f.api('backup','GET');
  assert.equal(backup.format,'mcp-shelf-backup');
- assert.equal(backup.version,1);
+ assert.equal(backup.version,2);
  assert.equal(JSON.stringify(backup).includes(f.app.config.get().token),false);
  assert.equal(JSON.stringify(backup).includes(access.token),false);
  assert.deepEqual(backup.servers.find(s=>s.id==='demo-manual').allowlist,['echo']);
@@ -1471,4 +1471,73 @@ test('direct profile preserves delegated names, validates arguments, scopes task
  await f.api('profiles/one','PUT',{toolMode:'gateway'});
  assert.equal((await c.listTools()).tools.length,3);
  assert.equal(calls,3);
+});
+
+test('tool grants restrict discovery, exact lookup, calls, task results, backup and both presentation modes', async t => {
+ const f = await fixture(t);
+ await f.api('demo','POST',{},201);
+ const server = (await f.get()).servers[0];
+ await f.api('servers/demo','PUT',{ ...server,allowlist:['echo','add'] });
+ const clients = {};
+ for (const [id, grants] of [['reader',['echo']],['writer',['add']]]) {
+  const profile = await f.api('profiles','POST',{id,scope:'all',toolGrants:{demo:grants}},201);
+  const c = clients[id] = new Client({name:id,version:'1'});
+  t.after(() => c.close());
+  await c.connect(httpClient(f.app.url+'/mcp/'+id,{Authorization:'Bearer '+profile.token}));
+  assert.match(c.getInstructions(),/demo \(1 tool\)/);
+  assert.deepEqual((await data(c,'list_mcps')).servers[0].tools,['demo/'+grants[0]]);
+  assert.deepEqual((await data(c,'search_tool')).matches.map(x=>x.name),grants);
+ }
+ const c = clients.reader;
+ assert.equal((await data(c,'search_tool',{tool_id:'demo/add'})).total,0);
+ const add = {tool_id:'demo/add',arguments:{a:2,b:3}};
+ assert.equal((await call(c,'call_tool',add)).isError,true);
+ assert.equal((await data(clients.writer,'call_tool',add)).sum,5);
+ const taskRequest = a => c.request({method:'tools/call',params:{name:'call_tool',arguments:a,task:{}}},CreateTaskResultSchema);
+ await assert.rejects(taskRequest(add),/not allowed/);
+ const {task} = await taskRequest({tool_id:'demo/echo',arguments:{text:'secret'}});
+ const result = client => client.request({method:'tasks/result',params:{taskId:task.taskId}},CallToolResultSchema);
+ assert.equal((await result(c)).structuredContent.echo,'secret');
+ await assert.rejects(result(clients.writer),/Unknown task/);
+ await assert.rejects(result(await f.bridge()),/Unknown task/);
+ const before = (await f.get()).profiles[0];
+ const expectedAccess = Object.fromEntries(['scope','servers','skillIds','toolMode','toolGrants'].map(k=>[k,before[k]]));
+ await f.api('profiles/reader','PUT',{expectedAccess,toolGrants:{demo:[]}});
+ await f.api('profiles/reader','PUT',{expectedAccess,toolGrants:{}},409);
+ assert.equal((await data(c,'list_mcps')).servers[0].tool_count,0);
+ await assert.rejects(result(c),/Unknown task/);
+ await f.api('profiles/reader','PUT',{toolMode:'direct',servers:['demo']});
+ assert.deepEqual((await c.listTools()).tools,[]);
+ await f.api('profiles/reader','PUT',{toolGrants:{demo:['echo']}});
+ assert.deepEqual((await c.listTools()).tools.map(t=>t.name),['echo']);
+ assert.equal((await call(c,'add',add.arguments)).isError,true);
+ const report = await f.api('profiles/reader/access','GET');
+ assert.deepEqual(report.connections[0].tools,[{name:'add',decision:'excluded'},{name:'echo',decision:'allowed'}]);
+ const backup = await f.api('backup','GET');
+ await f.api('profiles/reader','PUT',{toolGrants:{}});
+ assert.equal((await c.listTools()).tools.length,2);
+ await f.api('restore','POST',backup);
+ assert.deepEqual((await c.listTools()).tools.map(t=>t.name),['echo']);
+ for (const toolGrants of [null,[],{demo:null},{demo:['hidden']},{demo:['a/b']},{ghost:[]}]) {
+  await f.api('profiles/reader','PUT',{toolGrants},400);
+ }
+ await f.api('servers/demo','PUT',{ ...server,allowlist:['add'] });
+ assert.deepEqual((await c.listTools()).tools,[]);
+ await f.api('profiles/reader','PUT',{label:'Still restricted'});
+ assert.deepEqual((await f.get()).profiles[0].toolGrants,{demo:['echo']});
+});
+
+test('config v2 upgrade retains credentials and denies malformed v3 permission data', t => {
+ const dir = fs.mkdtempSync(path.join(os.tmpdir(),'shelf-v2-'));
+ t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+ const config = openConfig(dir);
+ const old = {...config.get(),version:2,profiles:[{id:'p',scope:'selected',servers:[],token:'b'.repeat(64)}]};
+ config.save(old);
+ const upgraded = openConfig(dir);
+ assert.equal(upgraded.get().version,3);
+ assert.equal(upgraded.get().profiles[0].token,old.profiles[0].token);
+ assert.deepEqual(upgraded.get().profiles[0].toolGrants,{});
+ assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir,'config.v2.json'))),old);
+ upgraded.save({...old,version:3});
+ assert.throws(()=>openConfig(dir),/Missing profile tool grants/);
 });
