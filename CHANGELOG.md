@@ -2,6 +2,18 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.10.0-alpha.1] - 2026-12-18
+
+- Choose tool permissions per connection and access profile. Inherit global approvals, select specific tools or disable all tools. Inspect the current decision with `mcp-shelf profile access <id>`.
+- Use a direct profile to expose one upstream’s approved tools under their original names. Gateway profiles retain the three discovery and invocation tools.
+- Serve reviewed static Skills from a read-only directory or another HTTP connection. Assign each Skill to profiles independently of tool access. Modern HTTP clients can discover and read Skills using MCP 2026-07-28.
+- Check profile access again before returning task results. Reject conflicting profile edits from the workbench and CLI.
+- Add bilingual guides for Exa, Parallel, profile access and Skill distribution. Test the packaged CLI with production dependencies and update the locked cross-spawn dependency.
+
+### Upgrade notes
+
+The gateway migrates existing configuration to v3 and saves a private snapshot. Older binaries cannot load v3. Download a new backup after upgrading. Restore accepts backup v2 only and clears Skill approvals and assignments. Keep the source directories available for independent review and reapproval.
+
 ## [0.9.3] - 2026-12-02
 
 - Configure custom headers for Streamable HTTP connections in the workbench, through JSON import, or through the CLI. Shelf encrypts the values, keeps them hidden on edit, and requires them again if the endpoint changes.

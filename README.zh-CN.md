@@ -31,7 +31,9 @@ MCP Shelf 是一个轻量、零构建的 MCP 网关与可视化工作台，可�
 
 [工具发现与权限校验](docs/architecture/catalog.zh-CN.png) · [OAuth 信任边界](docs/architecture/oauth.zh-CN.png) · [D2 源文件](docs/architecture)
 
-## 核心工作流（3 个元工具）
+## 聚合模式（默认）
+
+也可以配置[直通视角](docs/access.zh-CN.md)，直接展示某个连接的原始工具。两种模式都能独立分配[技能](docs/skills.zh-CN.md)。
 
 | 元工具 | 用途 |
 |---|---|

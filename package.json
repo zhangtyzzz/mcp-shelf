@@ -1,6 +1,6 @@
 {
   "name": "mcp-shelf",
-  "version": "0.9.3",
+  "version": "0.10.0-alpha.1",
   "description": "Local & self-hosted MCP gateway and workbench — configure upstream MCP servers once and share them across Grok Build, Codex, Claude Code, and Google Antigravity.",
   "repository": {
     "type": "git",
@@ -27,6 +27,7 @@
     "ui/",
     "docs/",
     "README.md",
+    "README.zh-CN.md",
     "LICENSE",
     "CHANGELOG.md"
   ],
@@ -37,6 +38,7 @@
     "start": "node src/main.mjs",
     "demo": "node src/main.mjs demo",
     "test": "node --test test/*.test.mjs",
+    "test:package": "node test/package.mjs",
     "test:ui": "node test/ui.mjs"
   },
   "dependencies": {

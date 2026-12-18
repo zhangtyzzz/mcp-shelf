@@ -302,7 +302,7 @@ const asyncBtn = (label, fn, cls = '', key) =>
     key
   );
 
-const update = ({ tools, status, error, missingEnvKeys, oauthStatus, ...s }, more) =>
+const update = ({ tools, directPreview, gatewayPreview, status, error, missingEnvKeys, oauthStatus, ...s }, more) =>
   request('servers/' + s.id, 'PUT', { ...s, ...more });
 
 function skeletonFromSchema(schema) {
