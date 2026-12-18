@@ -71,8 +71,9 @@ try {
   };
   await p.route(summaryRoute, cachedState);
   await p.reload();
-  await p.getByText('Using cached tools · retrying', { exact: true }).waitFor();
+  await p.getByText('Cached tools · retry on access', { exact: true }).waitFor();
   showCached = false;
+  await p.getByRole('button', { name: /Connections/ }).click();
   await p.getByText('Connected', { exact: true }).waitFor();
   await p.unroute(summaryRoute, cachedState);
 

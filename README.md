@@ -48,7 +48,9 @@ Clients can receive `notifications/tools/list_changed` on the authenticated SSE 
 
 The summary previews up to 20 connections, switching to a compact list of server IDs when the descriptions exceed its character budget. Use `list_mcps` with `next_offset` to page through the full catalog.
 
-At startup, Shelf reads enabled connections with saved tool approvals in the background. Failed reads are retried up to three times after waits of 5, 15, and 30 seconds. The workbench shows approved tools as their upstream catalogs become available.
+Shelf reads each enabled connection with approved tools once at startup. If that fails, the first relevant discovery or call can try again immediately. There are no scheduled discovery retries. Further failures gate discovery requests for 30, 60, 120 and then 300 seconds. Concurrent requests share a single refresh.
+
+Gateway and Direct share a 60-second in-memory directory. Discovery can return the last complete directory while refreshing it on demand. A call targets only its own connection, bypasses discovery backoff and requires a live client, fresh schema and current approval. Shelf never caches results or automatically replays a failed call.
 
 ## Quick Start
 

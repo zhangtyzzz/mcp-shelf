@@ -7,7 +7,6 @@ import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { SSEClientTransport } from '@modelcontextprotocol/sdk/client/sse.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { addAbortListener } from 'node:events';
-import { setTimeout as delay } from 'node:timers/promises';
 import {
   ErrorCode, McpError,
   CallToolRequestSchema,
@@ -196,7 +195,6 @@ const approvedNames = (s, profile) => s.allowlist.filter(name => profileAllowsTo
 const SENSITIVE_KEY = /token|secret|password|passwd|api[_-]?key|authorization|cookie|credential/i;
 const SEARCH_SCHEMA_BUDGET = 16_384;
 const BACKOFF_STEPS_MS = [30_000, 60_000, 120_000, 300_000];
-const STARTUP_RETRY_DELAYS_MS = [5_000, 15_000, 30_000];
 const hasCachedCatalog = (r) => r?.status === 'ready' || r?.status === 'stale';
 
 function redactValue(val, ctx, depth = 0) {
@@ -283,7 +281,6 @@ export class Catalog {
     this.cfg = cfg;
     this.oauthStore = oauthStore;
     this.states = new Map();
-    this.startupDiscovery = new Map();
     this.calls = 0;
     this.logs = [];
     this.logSeq = 0;
@@ -308,7 +305,7 @@ export class Catalog {
         rule: Object.hasOwn(profile.toolGrants, s.id) ? (profile.toolGrants[s.id].length ? 'selected' : 'none') : 'inherit',
         tools: [...names].sort().map(name => {
           const decision = toolDecision(profile, s, tools.get(name) || { name });
-          const unavailable = !tools.has(name) || (profile.toolMode === 'direct' && state?.status !== 'ready');
+          const unavailable = !tools.has(name);
           return { name, decision: decision === 'allowed' && unavailable ? 'unavailable' : decision };
         })
       };
@@ -366,7 +363,7 @@ export class Catalog {
   }
 
   directVisible(server, state, profile = null) {
-    if (!server?.enabled || state?.status !== 'ready' || state.invalid) return [];
+    if (!server?.enabled || !hasCachedCatalog(state) || state.invalid) return [];
     return state.tools.filter(t => toolDecision(profile, server, t) === 'allowed')
       .sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
   }
@@ -402,7 +399,7 @@ export class Catalog {
   async directTools(profile, cursor) {
     const sources = await this.scoped(null, profile);
     const items = this.directEntries(profile);
-    if (!items.length && sources.some(([s, state]) => approvedNames(s, profile).length && state?.status !== 'ready')) {
+    if (!items.length && sources.some(([s, state]) => approvedNames(s, profile).length && !hasCachedCatalog(state))) {
       throw new McpError(ErrorCode.InternalError, 'Upstream unavailable. Retry discovery.');
     }
     const version = this.directFingerprint(profile, items);
@@ -534,23 +531,19 @@ export class Catalog {
   }
 
   invalidate(id) {
-    this.startupDiscovery.get(id)?.abort();
     const r = this.states.get(id);
     this.states.delete(id);
     if (r) {
       r.invalid = true;
-      clearTimeout(r.retryTimer);
       void safeClose(r.client);
     }
   }
 
   async close() {
     clearInterval(this.reaper);
-    for (const controller of this.startupDiscovery.values()) controller.abort();
     await Promise.all(
       [...this.states.values()].map((r) => {
         r.invalid = true;
-        clearTimeout(r.retryTimer);
         return safeClose(r.client);
       })
     );
@@ -558,32 +551,16 @@ export class Catalog {
   }
 
   get startupDiscoveryPending() {
-    return this.startupDiscovery.size > 0;
+    return [...this.states.values()].some(r => r.starting);
   }
 
   startApprovedDiscovery() {
-    const connections = this.cfg.get().servers.filter((s) => s.enabled && s.allowlist.length);
-    for (const connection of connections) {
-      const controller = new AbortController();
-      this.startupDiscovery.set(connection.id, controller);
-      void this.discoverAtStartup(connection, controller.signal)
-        .catch(() => {})
-        .finally(() => this.startupDiscovery.delete(connection.id));
+    for (const s of this.cfg.get().servers) {
+      if (s.enabled && s.allowlist.length) void this.refresh(s, false, { startup: true }).catch(() => {});
     }
   }
 
-  async discoverAtStartup(connection, signal) {
-    let result = await this.refresh(connection);
-    for (const wait of STARTUP_RETRY_DELAYS_MS) {
-      if (result.status !== 'error' || signal.aborted) return;
-      await delay(wait, undefined, { signal, ref: false });
-      const current = this.cfg.get().servers.find((s) => s.id === connection.id);
-      if (!current?.enabled || !current.allowlist.length || signal.aborted) return;
-      result = await this.refresh(current, true);
-    }
-  }
-
-  async refresh(s, force = false, requireClient = false) {
+  async refresh(s, force = false, { requireClient = false, startup = false } = {}) {
     let r = this.states.get(s.id);
     const canServeCache = !force && !requireClient && hasCachedCatalog(r);
     if (r?.pending) return canServeCache ? r : r.pending;
@@ -604,10 +581,10 @@ export class Catalog {
       this.states.set(s.id, r);
     }
     const state = r;
-    clearTimeout(state.retryTimer);
-    state.retryTimer = undefined;
+    state.starting = startup;
     state.lastUsed = now;
     state.pending = this.load(s, state).finally(() => {
+      state.starting = false;
       state.pending = null;
       if (this.cfg.get().profiles.some(p => p.toolMode === 'direct' && profileAllows(p, s.id))) {
         for (const listener of this.listeners) listener();
@@ -615,15 +592,6 @@ export class Catalog {
     });
     // Discovery can use the last complete catalog while a refresh is in flight.
     return canServeCache ? state : state.pending;
-  }
-
-  retryStaleCatalog(id, r, wait) {
-    if (r.invalid || r.status !== 'stale') return;
-    r.retryTimer = setTimeout(() => {
-      r.retryTimer = undefined;
-      const current = this.cfg.get().servers.find((s) => s.id === id);
-      if (current?.enabled && this.states.get(id) === r) void this.refresh(current, true);
-    }, wait).unref();
   }
 
   async refreshAll() {
@@ -769,18 +737,20 @@ export class Catalog {
       r.hibernated = false;
       r.failures = 0;
       r.cooldownUntil = 0;
-      this.startupDiscovery.get(s.id)?.abort();
     } catch (err) {
       const c = r.client;
       r.client = null;
       r.status = hasCachedCatalog(r) ? 'stale' : 'error';
       r.hibernated = false;
-      r.failures = (r.failures || 0) + 1;
-      const retryDelay = BACKOFF_STEPS_MS[Math.min(r.failures - 1, BACKOFF_STEPS_MS.length - 1)];
-      r.cooldownUntil = Date.now() + retryDelay;
+      // A failed warm-up must not suppress the first real request. After
+      // that, backoff gates discovery only. No timer contacts an idle upstream.
+      if (!r.starting) {
+        const wait = BACKOFF_STEPS_MS[Math.min(r.failures, BACKOFF_STEPS_MS.length - 1)];
+        r.failures++;
+        r.cooldownUntil = Date.now() + wait;
+      }
       r.error = hasPrivateCredentials(s) ? error : diagnoseConnectError(err, error, stderrTail);
       await safeClose(c);
-      this.retryStaleCatalog(s.id, r, Math.max(0, r.cooldownUntil - Date.now()));
     } finally {
       r.at = Date.now();
     }
@@ -1044,16 +1014,10 @@ export class Catalog {
     const argsFields = args ? { argsPreview: args.text, argsLossy: args.lossy } : {};
     this.calls++;
     try {
-      const r = await this.refresh(s, false, true);
+      const r = await this.refresh(s, false, { requireClient: true });
       const curr = entry();
-      if (
-        !curr?.enabled ||
-        !profileStillAllows() ||
-        (requireAllowlist && !curr.allowlist.includes(n)) ||
-        r.invalid ||
-        signal?.aborted ||
-        !r.client
-      ) {
+      const authorized = curr?.enabled && profileStillAllows() && (!requireAllowlist || curr.allowlist.includes(n));
+      if (!authorized || r.invalid || signal?.aborted || !r.client) {
         this.record({
           source,
           action: 'call_tool',
@@ -1063,6 +1027,9 @@ export class Catalog {
           detail: r.error || 'Upstream unavailable or approval changed',
           ...argsFields
         });
+        if (authorized && !r.invalid && !signal?.aborted && !r.client) {
+          return answer('Upstream unavailable. No call was forwarded. The next call will try to reconnect.', true);
+        }
         return blocked();
       }
       const t = r.tools.find((x) => x.name === n);
