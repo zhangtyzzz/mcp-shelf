@@ -266,6 +266,18 @@ const definitionOf = (t) => canonical({
 // Locks written before 0.8.17 covered only the serialized inputSchema.
 const legacySchemaHash = (inputSchema) => shortHash(JSON.stringify(inputSchema));
 
+// Namespace by configured scope, independent of outages, grants and discovery order.
+// A dot cannot occur in an ID. Reserve it for ambiguous separators and long names.
+function qualifiedName(id, name) {
+  const full = id + '__' + name;
+  if (full.length <= 64 && !id.includes('__') && !id.endsWith('_')) return full;
+  const suffix = createHash('sha256').update(id + '/' + name).digest('hex').slice(0, 24);
+  return id.slice(0, 12).replaceAll('_', '-') + '.' + suffix + '__' + name.slice(0, 25);
+}
+
+const directName = (profile, id, name) =>
+  profile.scope === 'selected' && profile.servers.length === 1 ? name : qualifiedName(id, name);
+
 export class Catalog {
   constructor(cfg, oauthStore = null) {
     this.cfg = cfg;
@@ -359,20 +371,41 @@ export class Catalog {
       .sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
   }
 
-  async directTools(profile, cursor) {
-    const id = profile.servers[0];
-    const [[, state] = []] = await this.scoped(id, profile);
+  // Resolve against grants even on a cold start. executeTool loads the live
+  // schema and checks the current grant again before forwarding arguments.
+  directTarget(profile, name) {
     const cfg = this.cfg.get();
-    const current = currentProfile(cfg, profile);
-    if (current?.toolMode !== 'direct' || current.servers[0] !== id) {
-      throw new McpError(ErrorCode.InvalidRequest, 'Profile changed. Reconnect.');
+    if (currentProfile(cfg, profile) !== profile) return null;
+    let target = null;
+    for (const s of cfg.servers) {
+      if (!s.enabled || !profileAllows(profile, s.id)) continue;
+      for (const original of approvedNames(s, profile)) {
+        if (directName(profile, s.id, original) !== name) continue;
+        if (target) return null;
+        target = s.id + '/' + original;
+      }
     }
-    const server = cfg.servers.find(s => s.id === id);
-    if (server?.enabled && approvedNames(server, current).length && state?.status !== 'ready') {
+    return target;
+  }
+
+  directEntries(profile) {
+    const entries = [];
+    for (const server of this.cfg.get().servers) {
+      if (!profileAllows(profile, server.id)) continue;
+      for (const tool of this.directVisible(server, this.states.get(server.id), profile)) {
+        entries.push({ name: directName(profile, server.id, tool.name), id: server.id, tool });
+      }
+    }
+    return entries.sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
+  }
+
+  async directTools(profile, cursor) {
+    const sources = await this.scoped(null, profile);
+    const items = this.directEntries(profile);
+    if (!items.length && sources.some(([s, state]) => approvedNames(s, profile).length && state?.status !== 'ready')) {
       throw new McpError(ErrorCode.InternalError, 'Upstream unavailable. Retry discovery.');
     }
-    const items = this.directVisible(server, state, current);
-    const version = this.fingerprint(profile);
+    const version = this.directFingerprint(profile, items);
     const offset = cursor === undefined ? 0 : Number(String(cursor).split('.')[1]);
     if (cursor !== undefined && (!Number.isSafeInteger(offset) || offset < 1 ||
         offset >= items.length || cursor !== version + '.' + offset)) {
@@ -381,7 +414,7 @@ export class Catalog {
     const tools = [];
     let bytes = 0;
     for (let i = offset; i < items.length; i++) {
-      const { name, title, description, inputSchema, outputSchema, annotations } = items[i];
+      const { name, tool: { title, description, inputSchema, outputSchema, annotations } } = items[i];
       const tool = { name, title, description, inputSchema, outputSchema, annotations };
       const size = jsz(tool);
       if (tools.length && bytes + size > 128_000) return { tools, nextCursor: version + '.' + i };
@@ -391,13 +424,13 @@ export class Catalog {
     return { tools };
   }
 
+  directFingerprint(profile, entries) {
+    const visible = entries.map(({ name, id, tool }) => [name, id, tool.schemaHash]);
+    return createHash('sha256').update(JSON.stringify(['direct', profile.id, visible])).digest('hex');
+  }
+
   fingerprint(profile = null) {
-    if (profile?.toolMode === 'direct') {
-      const id = profile.servers[0];
-      const s = this.cfg.get().servers.find(x => x.id === id);
-      const visible = this.directVisible(s, this.states.get(id), profile).map(t => [t.name, t.schemaHash]);
-      return createHash('sha256').update(JSON.stringify(['direct', profile.id, id, visible])).digest('hex');
-    }
+    if (profile?.toolMode === 'direct') return this.directFingerprint(profile, this.directEntries(profile));
     const c = this.cfg.get();
     const summary = {
       descriptions: c.descriptions,
@@ -576,7 +609,7 @@ export class Catalog {
     state.lastUsed = now;
     state.pending = this.load(s, state).finally(() => {
       state.pending = null;
-      if (this.cfg.get().profiles.some(p => p.toolMode === 'direct' && p.servers.includes(s.id))) {
+      if (this.cfg.get().profiles.some(p => p.toolMode === 'direct' && profileAllows(p, s.id))) {
         for (const listener of this.listeners) listener();
       }
     });
@@ -791,7 +824,7 @@ export class Catalog {
         missingEnvKeys: missingEnvKeysFor(s),
         gatewayPreview: (r?.tools || []).filter(t => this.isUsable(s, t)).map(({ name }) => ({ name })),
         directPreview: this.directVisible(s, r).map(({ name, title, description, inputSchema, outputSchema, annotations }) =>
-          ({ name, bytes: jsz({ name, title, description, inputSchema, outputSchema, annotations }) })),
+          ({ name, qualifiedName: qualifiedName(s.id, name), bytes: jsz({ name, title, description, inputSchema, outputSchema, annotations }) })),
         tools: r?.tools.map((t) => (toolNamesOnly ? { name: t.name } : { ...this.view(s, t, true), definitionChanged: changed(s, t) })) || []
       };
     });

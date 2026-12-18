@@ -1564,7 +1564,7 @@ dialog header small {
   border-radius: 6px;
 }
 .grant-list .check:hover { background: var(--accent-soft); }
-#direct-preview { max-height: 12vh; overflow: auto; }
+#direct-preview { max-height: 12vh; overflow: auto; overflow-wrap: anywhere; }
 @media (max-width: 610px) {
   .grant-row summary b { flex-basis: calc(100% - 24px); }
   #profile-form .check { min-height: 36px; }

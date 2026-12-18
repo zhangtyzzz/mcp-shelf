@@ -163,6 +163,18 @@ test('a direct profile independently controls Skill access and tool approvals', 
   assert.deepEqual(await skills(),[entry.uri]);
   const input = { name:'add', arguments:{a:2,b:3} };
   assert.equal((await f.rpc(profile,'tools/call',input)).structuredContent.sum,5);
+  await f.api('servers',{...demo,id:'other',allowlist:['add','echo']},201);
+  await f.api('profiles/reader',{servers:['demo','other'],toolGrants:{other:['echo']}},200,'PUT');
+  assert.deepEqual(await tools(),['demo__add','other__echo']);
+  assert.equal((await f.rpc(profile,'tools/call',{...input,name:'demo__add'})).structuredContent.sum,5);
+  assert.equal((await f.rpc(profile,'tools/call',{...input,name:'other__add'})).isError,true);
+  assert.equal((await f.rpc(profile,'tools/call',{name:'other__echo',arguments:{text:'ok'}})).structuredContent.echo,'ok');
+  for (const toolMode of ['gateway','direct']) {
+    await f.api('profiles/reader',{toolMode},200,'PUT');
+    assert.deepEqual(await skills(),[entry.uri]);
+    assert.deepEqual(await tools(),toolMode === 'gateway' ? ['list_mcps','search_tool','call_tool'] : ['demo__add','other__echo']);
+  }
+  await f.api('profiles/reader',{servers:['demo']},200,'PUT');
   await f.api('servers/demo',{...demo,allowlist:[]},200,'PUT');
   assert.deepEqual(await tools(),[]);
   assert.deepEqual(await skills(),[entry.uri]);

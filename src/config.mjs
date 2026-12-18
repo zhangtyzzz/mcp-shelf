@@ -484,9 +484,6 @@ export function profile(v) {
   const servers = [...new Set(array(v.servers, (x) => serverId.test(x), 'Profile servers', 40))];
   const toolMode = v.toolMode === undefined ? 'gateway' : v.toolMode;
   if (!['gateway', 'direct'].includes(toolMode)) throw fail('Invalid tool mode.');
-  if (toolMode === 'direct' && (v.scope !== 'selected' || servers.length !== 1)) {
-    throw fail('Direct mode requires exactly one selected connection.');
-  }
   const tok = typeof v.token === 'string' && /^[0-9a-f]{64}$/.test(v.token) ? v.token : token();
   return {
     id: v.id,

@@ -9,7 +9,7 @@
 
 **Share MCP tools and Agent Skills across your agents. Control what each one can use.**
 
-MCP Shelf is a lightweight, zero-build MCP gateway and workbench. Run it locally or host it yourself. Give each project a profile with its own endpoint, approved tools and reviewed Skills. Clients can discover tools through the gateway or use a direct profile to see one server’s original tool names.
+MCP Shelf is a lightweight, zero-build MCP gateway and workbench. Run it locally or host it yourself. Give each project a profile with its own endpoint, approved tools and reviewed Skills. Clients can discover tools through the gateway or use a direct profile to list the permitted tools across connections.
 
 > [!TIP]
 > **AI agents start here.** Every workbench action is also a `mcp-shelf` CLI command with `--json` output: deploy, add connections, approve tools, scope access profiles, connect clients, export and import. Run `mcp-shelf help --json` for the machine-readable manifest, or jump to [CLI for AI agents](#cli-for-ai-agents).
@@ -36,7 +36,7 @@ MCP Shelf is a lightweight, zero-build MCP gateway and workbench. Run it locally
 
 ## Gateway mode (default)
 
-A [direct profile](docs/access.md) can expose one connection’s original tools. [Skills](docs/skills.md) are assigned separately in either mode.
+A [direct profile](docs/access.md) can expose tools from multiple connections together. [Skills](docs/skills.md) are assigned separately in either mode.
 
 | Meta-Tool | Purpose |
 |---|---|
@@ -74,7 +74,7 @@ Open the [local workbench](http://127.0.0.1:8787) and set up your first connecti
 
 See [integration examples](docs/integrations/README.md) for step-by-step setup and verification.
 
-**Direct mode** exposes one connection’s approved tools under their original names. In **Connect Agents**, create a profile and choose **Direct**, or run `mcp-shelf profile add native --server exa --tool-mode direct`. Use the profile URL. A delegated call tool can exercise the permissions of its upstream account. Review that account before approval.
+**Direct mode** uses the same profile permissions as Gateway. One selected connection keeps original names. Multiple connections or **All** use names such as `parallel__web_search`. In **Connect Agents**, create a profile and choose **Direct**, or run `mcp-shelf profile add native --server exa --server parallel --tool-mode direct`. Use the profile URL. A delegated call tool can exercise the permissions of its upstream account. Review that account before approval.
 
 An upstream URL can include public query options such as `?bouquet=ptc`. Configure credentials separately under **Authentication**. Changing the query string resets tool approvals for that connection.
 
