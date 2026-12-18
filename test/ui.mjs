@@ -62,7 +62,7 @@ async function checkListLayout(browser, url) {
     ]) {
       await page.locator('[data-view="' + view + '"]').click();
       await page.locator(row).first().waitFor();
-      for (const width of [1480, 1000, 850, 611, 390, 320]) {
+      for (const width of [1480, 1060, 1000, 850, 611, 390, 320]) {
         await page.setViewportSize({ width, height: 880 });
         const context = [view, locale, width].join(' ');
         const rows = await page.locator(row).evaluateAll((nodes, controls) => nodes.map(node => {
@@ -74,7 +74,9 @@ async function checkListLayout(browser, url) {
             columns: buttons.map(el => rect(el).x),
             centers: group.map(el => rect(el).y + rect(el).height / 2),
             refresh: refresh ? rect(refresh).x : null,
-            fits: [node, ...node.querySelectorAll('*')].every(el => !el.clientWidth || el.scrollWidth <= el.clientWidth + 1)
+            overflow: [node, ...node.querySelectorAll('*')]
+              .filter(el => el.clientWidth && el.scrollWidth > el.clientWidth + 1)
+              .map(el => [el.className || el.tagName, el.scrollWidth, el.clientWidth])
           };
         }), controls);
         assert.equal(rows.length, count, context);
@@ -84,7 +86,7 @@ async function checkListLayout(browser, url) {
           assert.equal(new Set(fetches).size, 1, context);
         }
         for (const result of rows) {
-          assert.ok(result.fits, context);
+          assert.deepEqual(result.overflow, [], context);
           assert.equal(result.columns.length, view === 'logs' ? 3 : 2, context);
           assert.deepEqual(result.columns, rows[0].columns, context);
           assert.ok(Math.max(...result.centers) - Math.min(...result.centers) < 1, context);

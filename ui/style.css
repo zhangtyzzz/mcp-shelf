@@ -546,6 +546,13 @@ p.muted {
   margin-bottom: 3px;
 }
 
+.row-heading .pill,
+.skill-row-head .pill,
+.log-meta .pill {
+  white-space: normal;
+  text-align: center;
+}
+
 .source-row .action-group > :last-child {
   min-width: 6.75em;
 }
@@ -1684,7 +1691,7 @@ dialog header small {
 .skill-meta > * { min-width: 0; }
 
 /* The sidebar changes width independently of a panel. Stack whole groups by available space. */
-@container (max-width: 675px) {
+@container (max-width: 740px) {
   .row,
   .skill-row-head,
   .log-row-head {
