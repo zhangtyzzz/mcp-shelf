@@ -273,11 +273,51 @@ try {
   assert.ok(await pd.locator('.form-inner').evaluate(el => el.scrollWidth <= el.clientWidth));
   await p.setViewportSize({ width: 1360, height: 880 });
   await pd.getByRole('button', { name: 'Save Profile' }).click();
-  await profile.getByText(/demo · Direct/).waitFor();
+  await profile.getByText('Direct', { exact: true }).waitFor();
+  await profile.locator('summary').click();
+  await profile.getByText('demo · echo').waitFor();
+  const more = profile.getByRole('button', { name: 'More actions for VPS Demo' });
+  const rotate = profile.getByRole('button', { name: 'Rotate', exact: true });
+  assert.equal(await rotate.isVisible(), false);
+  await more.click();
+  await rotate.press('Escape');
+  assert.equal(await rotate.isVisible(), false);
+  await profile.getByRole('button', { name: 'Show & Copy Token' }).click();
+  await profile.locator('pre').waitFor();
+  await profile.getByRole('button', { name: 'Close' }).click();
+  assert.equal(await profile.locator('pre').count(), 0);
   assert.deepEqual(app.config.get().profiles.find(x => x.id === 'vps-demo').toolGrants.demo, ['echo']);
 
   await p.setViewportSize({ width: 390, height: 844 });
   assert.equal(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+
+  const longProfiles = async route => {
+    const response = await route.fetch();
+    const json = await response.json();
+    json.profiles = ['Research', 'Shared', 'Engineering'].map((label, i) => ({
+      ...json.profiles[0], label, id: label.toLowerCase(), toolMode: 'gateway',
+      description: i === 1 ? 'Read-only web research, technical documentation and scientific literature discovery and citation lookup.' : 'Shared research tools',
+      servers: Array.from({ length: i === 1 ? 8 : 16 }, (_, n) => 'research-connection-' + n),
+      toolGrants: {}, skillIds: []
+    }));
+    await route.fulfill({response, json});
+  };
+  await p.route('**/api/state*', longProfiles);
+  await p.reload();
+  await p.locator('.profile-row').first().waitFor();
+  for (const width of [1280, 390]) {
+    await p.setViewportSize({width, height: 850});
+    const offsets = await p.locator('.profile-row > .actions').evaluateAll(rows =>
+      rows.map(row => Array.from(row.children, el => el.getBoundingClientRect().left)));
+    assert.equal(offsets.length, 3);
+    assert.deepEqual(offsets[0], offsets[1]);
+    assert.equal(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+  }
+  await p.locator('.profile-row summary').first().click();
+  await p.getByText(/research-connection-15/).first().waitFor();
+  await p.unroute('**/api/state*', longProfiles);
+  await p.reload();
+  await profile.waitFor();
 
   // Curated Templates dialog (Exa Search)
   await p.getByRole('button', { name: /Connections/ }).click();

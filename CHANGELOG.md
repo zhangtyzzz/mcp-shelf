@@ -2,6 +2,10 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.10.0-alpha.2] - 2026-12-18
+
+- Summarize profile permissions and expand connection rules on demand. Keep common controls aligned and separate rotation and deletion. Hide revealed profile tokens after one minute.
+
 ## [0.10.0-alpha.1] - 2026-12-18
 
 - Choose tool permissions per connection and access profile. Inherit global approvals, select specific tools or disable all tools. Inspect the current decision with `mcp-shelf profile access <id>`.
