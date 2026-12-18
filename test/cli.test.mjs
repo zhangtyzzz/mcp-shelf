@@ -52,7 +52,9 @@ const freePort = () =>
     });
   });
 
-test('CLI drives every workbench action against a local gateway', { timeout: 60_000 }, async (t) => {
+// This end-to-end case starts dozens of Node processes. Hosted Intel Macs can
+// take over a minute for the full set, even when each request is fast.
+test('CLI drives every workbench action against a local gateway', { timeout: 180_000 }, async (t) => {
   const dir = tmp('shelf-cli-local-');
   const home = tmp('shelf-cli-home-');
   const app = await launch({ dir, port: 0 });
