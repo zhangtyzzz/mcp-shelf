@@ -120,7 +120,7 @@ const yesNo = (b) => (b ? 'yes' : 'no');
 // Domain helpers (shape of /api/state)
 // ---------------------------------------------------------------------------
 
-const RUNTIME_FIELDS = ['tools', 'status', 'error', 'missingEnvKeys', 'oauthStatus', 'bearerTokenStored', 'headerFields'];
+const RUNTIME_FIELDS = ['tools', 'directPreview', 'gatewayPreview', 'status', 'error', 'missingEnvKeys', 'oauthStatus', 'bearerTokenStored', 'headerFields'];
 
 /** The editable part of a connection snapshot, as the workbench sends it back on save. */
 function editable(s) {

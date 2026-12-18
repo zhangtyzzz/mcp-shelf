@@ -30,6 +30,8 @@ ui/
   locales/      # Translation dictionaries (en.js, zh-CN.js, ...)
   icon.svg      # App icon
 test/
+  skills.test.mjs   # Static file integrity, chained gateways and official v2 client
+  package.mjs       # Production-only installation, upgrade and restore smoke test
   gateway.test.mjs  # Core protocol, allowlist, remote auth & security tests
   cli.test.mjs      # CLI end-to-end against local & remote gateways; docs/cli.md freshness
   ui.mjs            # Playwright E2E (desktop/mobile, i18n, playground, live MCP)
@@ -75,6 +77,7 @@ Use [Exa](docs/integrations/exa.md) as a template. Add English and Simplified Ch
 ```sh
 npm test
 npm run test:ui
+npm run test:package
 ```
 
 If you modified MCP protocol or bridge behavior and have Codex / Grok / Claude CLIs installed:
@@ -84,6 +87,10 @@ node test/codex.mjs --roundtrip
 node test/grok.mjs
 node test/claude.mjs
 ```
+
+## Changing access rules
+
+Read the [authorization contract](docs/access.md#implementation-contract) before adding a transport or a permission. Apply the same decisions to discovery and execution. Test a denied name even when a client already knows its exact ID. Configuration and backup changes must fail closed on unsupported formats. Every new label needs English and Simplified Chinese text.
 
 ## Security Invariants
 

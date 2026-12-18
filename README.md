@@ -33,7 +33,9 @@ MCP Shelf is a lightweight, zero-build Model Context Protocol (MCP) gateway and 
 
 [Tool discovery and access checks](docs/architecture/catalog.en.png) · [OAuth trust boundaries](docs/architecture/oauth.en.png) · [D2 sources](docs/architecture)
 
-## How It Works (3 Meta-Tools)
+## Gateway mode (default)
+
+A [direct profile](docs/access.md) can expose one connection’s original tools. [Skills](docs/skills.md) are assigned separately in either mode.
 
 | Meta-Tool | Purpose |
 |---|---|

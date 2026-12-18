@@ -261,7 +261,7 @@ try {
   assert.equal(await pd.getByLabel('add', { exact: true }).isChecked(), false);
   await pd.getByRole('button', { name: 'Clear visible tools' }).click();
   await pd.getByLabel('echo', { exact: true }).check();
-  assert.match(await preview.textContent(), /Tools · 1.*echo/);
+  assert.match(await preview.textContent(), /Tools · 1.*1 not exposed.*echo/);
   await pd.getByLabel('Local Demo (demo)').uncheck();
   await pd.getByLabel('Local Demo (demo)').check();
   assert.equal(await pd.getByLabel('echo', { exact: true }).isChecked(), true);
