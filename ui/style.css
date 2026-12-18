@@ -1489,3 +1489,35 @@ dialog header small {
   .grant-row summary b { flex-basis: calc(100% - 24px); }
   #profile-form .check { min-height: 36px; }
 }
+
+/* Keep profile actions independent of the length of the permission list. */
+.profile-intro { margin: 14px 18px 2px; }
+.row.profile-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  padding-block: 18px;
+  gap: 10px 24px;
+}
+.profile-heading { display: flex; flex-wrap: wrap; align-items: center; gap: 5px 10px; }
+.profile-heading h3 { margin: 0; overflow-wrap: anywhere; }
+.profile-heading .pill { color: var(--accent); background: var(--accent-soft); }
+.profile-scope { margin-top: 5px; font-size: 13px; overflow-wrap: anywhere; color: var(--ink-2); }
+.profile-scope summary { cursor: pointer; color: var(--accent); width: fit-content; }
+.profile-scope summary:hover { text-decoration: underline; }
+.profile-scope ul { list-style: none; margin: 8px 0; padding: 0; display: grid; gap: 5px; }
+.profile-row > .actions { flex-wrap: nowrap; }
+.profile-row .primary { background: var(--accent-soft); color: var(--accent); border-color: var(--accent-border); box-shadow: none; }
+.profile-row .primary:hover { background: var(--accent-border); }
+.profile-more { font-size: 17px; line-height: 1; padding: 6px 10px; }
+.profile-more[aria-expanded=true] { background: var(--accent-soft); }
+.profile-extra, .profile-row > :last-child { grid-column: 1 / -1; min-width: 0; }
+.profile-extra .actions { justify-content: flex-end; }
+.profile-row > :last-child:empty { display: none; }
+.panel:has(.profile-row) { container-type: inline-size; }
+@container (max-width: 675px) {
+  .row.profile-row { grid-template-columns: minmax(0, 1fr); padding-inline: 14px; }
+  .profile-row > .actions { flex-wrap: wrap; gap: 6px; }
+  .profile-row .mini { padding-inline: 8px; min-height: 36px; }
+  .profile-extra .actions { justify-content: flex-start; }
+}

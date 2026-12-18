@@ -1332,57 +1332,48 @@ function clients() {
 
   const profilesList = state.profiles || [];
   const profileRows = profilesList.map((pr) => {
-    const scopeLabel = pr.scope === 'all'
-      ? t('profiles.allServers')
-      : pr.servers.join(', ') || t('profiles.noServers');
+    const ids = pr.scope === 'all' ? state.servers.filter(s => s.enabled).map(s => s.id) : pr.servers;
+    const grants = pr.toolGrants || {};
+    const scopeLabel = pr.scope === 'all' ? t('profiles.allServers')
+      : !ids.length ? t('profiles.noServers')
+      : ids.length === 1 ? ids[0] : t('profiles.connections', { count: ids.length });
+    const summary = [
+      scopeLabel,
+      Object.keys(grants).length ? t('profiles.rules', { count: Object.keys(grants).length }) : '',
+      pr.skillIds.length ? t('profiles.skills', { count: pr.skillIds.length }) : ''
+    ].filter(Boolean).join(' · ');
     const endpoint = remoteUrl + '/' + pr.id;
     const tokOut = el('div');
-    return el(
-      'article',
-      { class: 'row' },
-      el(
-        'div',
-        { class: 'row-main' },
-        el('span', { class: 'symbol' }, '◎'),
-        el(
-          'div',
-          {},
-          el('h3', {}, pr.label),
-          el('div', { class: 'sub mono' }, `${pr.id} · ${scopeLabel} · ${t('profiles.' + pr.toolMode)}`),
-          Object.keys(pr.toolGrants || {}).length || pr.skillIds.length
-            ? el('div', { class: 'sub' }, t('profiles.saved', { count: Object.keys(pr.toolGrants || {}).length, skills: pr.skillIds.length }))
-            : null,
-          pr.description ? el('p', {}, pr.description) : null,
-          tokOut
-        )
-      ),
+    const showToken = (value) => {
+      const snippet = el('pre', { class: 'snippet' }, value);
+      const close = btn(t('dialog.close'), () => tokOut.replaceChildren(), 'mini');
+      tokOut.replaceChildren(snippet, close);
+      setTimeout(() => { snippet.remove(); close.remove(); }, 60000);
+    };
+    const more = btn('⋯', () => {
+      extra.hidden = !extra.hidden;
+      more.setAttribute('aria-expanded', String(!extra.hidden));
+    }, 'mini profile-more', 'profile-more:' + pr.id);
+    more.title = t('profiles.more', { name: pr.label });
+    more.setAttribute('aria-label', more.title);
+    more.setAttribute('aria-expanded', 'false');
+    const extra = el('div', { class: 'profile-extra', hidden: '', on: {
+      keydown: e => {
+        if (e.key === 'Escape') { more.click(); more.focus(); }
+      }
+    } },
       actions(
-        copyEndpoint(endpoint, 'profile-copy:' + pr.id),
-        asyncBtn(
-          t('profiles.copyToken'),
-          async () => {
-            const res = await request(`profiles/${pr.id}/token`, 'POST');
-            tokOut.replaceChildren(el('pre', { class: 'snippet' }, `${endpoint}\nAuthorization: Bearer ${res.token}`));
-            try {
-              await navigator.clipboard.writeText(res.token);
-            } catch {}
-            toast(t('toast.profileTokenCopied'));
-          },
-          'mini',
-          'profile-token:' + pr.id
-        ),
         asyncBtn(
           t('profiles.rotate'),
           async () => {
             if (!confirm(t('clients.confirmRotate'))) return;
             const res = await request(`profiles/${pr.id}/rotate`, 'POST');
-            tokOut.replaceChildren(el('pre', { class: 'snippet' }, res.token));
+            showToken(res.token);
             toast(t('toast.profileRotated'));
           },
           'mini',
           'profile-rotate:' + pr.id
         ),
-        btn(t('profiles.edit'), (e) => openProfileEditor(pr, e.currentTarget), 'mini', 'profile-edit:' + pr.id),
         btn(
           t('profiles.delete'),
           (e) => {
@@ -1395,12 +1386,54 @@ function clients() {
         )
       )
     );
+    return el(
+      'article', { class: 'row profile-row' },
+      el('div', { class: 'profile-info' },
+        el('div', { class: 'profile-heading' },
+          el('h3', {}, pr.label), pill(t('profiles.' + pr.toolMode)), el('span', { class: 'mono sub' }, '/' + pr.id)
+        ),
+        ids.length || pr.skillIds.length
+          ? el('details', { class: 'profile-scope' },
+              el('summary', {}, summary),
+              el('ul', {}, ids.map(id => {
+                const tools = grants[id];
+                return el('li', {}, el('strong', {}, id), ' · ',
+                  !Array.isArray(tools) ? t('profiles.inherit') : tools.join(', ') || t('profiles.none'));
+              })),
+              pr.skillIds.length ? el('div', {}, t('profiles.skills', { count: pr.skillIds.length }), ' · ', pr.skillIds.join(', ')) : null
+            )
+          : el('div', { class: 'sub' }, summary),
+        pr.description ? el('p', {}, pr.description) : null
+      ),
+      actions(
+        copyEndpoint(endpoint, 'profile-copy:' + pr.id),
+        asyncBtn(
+          t('profiles.copyToken'),
+          async () => {
+            const res = await request(`profiles/${pr.id}/token`, 'POST');
+            showToken(`${endpoint}\nAuthorization: Bearer ${res.token}`);
+            try {
+              await navigator.clipboard.writeText(res.token);
+              toast(t('toast.profileTokenCopied'));
+            } catch {
+              toast(t('toast.tokenShown'));
+            }
+          },
+          'mini',
+          'profile-token:' + pr.id
+        ),
+        btn(t('profiles.edit'), (e) => openProfileEditor(pr, e.currentTarget), 'mini', 'profile-edit:' + pr.id),
+        more
+      ),
+      extra,
+      tokOut
+    );
   });
 
   const profilesPanel = panel(
     t('profiles.title'),
     btn(t('profiles.add'), (e) => openProfileEditor(null, e.currentTarget), 'mini primary', 'profile-add'),
-    el('div', { class: 'inside' }, el('p', {}, t('profiles.sub'))),
+    el('p', { class: 'profile-intro sub' }, t('profiles.sub')),
     profileRows.length ? profileRows : el('div', { class: 'inside' }, el('p', { class: 'sub' }, t('profiles.empty')))
   );
 
