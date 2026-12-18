@@ -1422,3 +1422,53 @@ test('v0.7.0: access profiles, schema drift lock, MCP 2025-11-25 async tasks, ic
  await f.api('servers/oauth-srv/oauth/logout', 'POST');
  assert.equal((await f.get()).servers.find(s => s.id === 'oauth-srv').oauthStatus, 'required');
 });
+
+test('direct profile preserves delegated names, validates arguments, scopes tasks and fails closed', async t => {
+ const f = await fixture(t);
+ let calls = 0, revision = 1;
+ const upstream = http.createServer(async (req, res) => {
+  const server = createMcp(() => ({ tools: ['search_tool', 'call_tool', 'hidden'].map(name => ({
+   name, title: 'Native ' + name, description: 'Revision ' + revision,
+   inputSchema: { type: 'object', properties: { key: { type: 'string' } }, required: ['key'] }
+  })) }), ({ name, arguments: args }) => {
+   calls++;
+   return { content: [{ type: 'text', text: name + ':' + args.key }] };
+  });
+  const tr = new StreamableHTTPServerTransport({sessionIdGenerator: undefined, enableJsonResponse: true});
+  await server.connect(tr);
+  res.once('close', () => void server.close());
+  await tr.handleRequest(req, res);
+ });
+ await new Promise(resolve => upstream.listen(0,'127.0.0.1',resolve));
+ t.after(() => { upstream.closeAllConnections(); upstream.close(); });
+ const source = { id:'native', enabled:true, transport:'http', url:'http://127.0.0.1:' + upstream.address().port + '/mcp' };
+ await f.api('servers','POST',source,201);
+ await f.api('servers/native/refresh','POST');
+ await f.api('servers/native','PUT',{ ...source, allowlist:['call_tool','search_tool'] });
+ for (const servers of [[], ['native','other']]) {
+  await f.api('profiles','POST',{ id:'bad', servers, toolMode:'direct' },400);
+ }
+ const profile = await f.api('profiles','POST',{id:'one',servers:['native'],toolMode:'direct'},201);
+ const c = new Client({name:'direct',version:'1'});
+ t.after(() => c.close());
+ await c.connect(httpClient(f.app.url+'/mcp/one',{Authorization:'Bearer '+profile.token}));
+ const list = await c.listTools();
+ assert.deepEqual(list.tools.map(t=>t.name),['call_tool','search_tool']);
+ assert.equal(list.tools[0].title,'Native call_tool');
+ assert.equal((await call(c,'hidden',{key:'x'})).isError,true);
+ assert.equal((await call(c,'call_tool',{tool_id:'native/hidden'})).isError,true);
+ assert.equal(calls,0);
+ assert.equal((await call(c,'search_tool',{key:'q'})).content[0].text,'search_tool:q');
+ assert.equal((await call(c,'call_tool',{key:'x'})).content[0].text,'call_tool:x');
+ const {task} = await c.request({method:'tools/call',params:{name:'call_tool',arguments:{key:'task'},task:{}}},CreateTaskResultSchema);
+ const result = () => c.request({method:'tasks/result',params:{taskId:task.taskId}},CallToolResultSchema);
+ assert.equal((await result()).content[0].text,'call_tool:task');
+ revision++;
+ await f.api('servers/native/refresh','POST');
+ assert.deepEqual((await c.listTools()).tools,[]);
+ assert.equal((await call(c,'call_tool',{key:'x'})).isError,true);
+ await assert.rejects(result(), /Unknown task/);
+ await f.api('profiles/one','PUT',{toolMode:'gateway'});
+ assert.equal((await c.listTools()).tools.length,3);
+ assert.equal(calls,3);
+});

@@ -7,6 +7,7 @@ import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/
 import { addAbortListener } from 'node:events';
 import { setTimeout as delay } from 'node:timers/promises';
 import {
+  ErrorCode, McpError,
   CallToolRequestSchema,
   CancelTaskRequestSchema,
   GetTaskPayloadRequestSchema,
@@ -331,7 +332,51 @@ export class Catalog {
     return () => this.listeners.delete(fn);
   }
 
+  directVisible(server, state) {
+    if (!server?.enabled || state?.status !== 'ready' || state.invalid) return [];
+    return state.tools.filter(t => allowed(server, t) && !this.isDrifted(server, t))
+      .sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
+  }
+
+  async directTools(profile, cursor) {
+    const id = profile.servers[0];
+    const [[, state] = []] = await this.scoped(id, profile);
+    const cfg = this.cfg.get();
+    const current = cfg.profiles.find(p => p.id === profile.id && p.token === profile.token);
+    if (current?.toolMode !== 'direct' || current.servers[0] !== id) {
+      throw new McpError(ErrorCode.InvalidRequest, 'Profile changed. Reconnect.');
+    }
+    const server = cfg.servers.find(s => s.id === id);
+    if (server?.enabled && server.allowlist.length && state?.status !== 'ready') {
+      throw new McpError(ErrorCode.InternalError, 'Upstream unavailable. Retry discovery.');
+    }
+    const items = this.directVisible(server, state);
+    const version = this.fingerprint(profile);
+    const offset = cursor === undefined ? 0 : Number(String(cursor).split('.')[1]);
+    if (cursor !== undefined && (!Number.isSafeInteger(offset) || offset < 1 ||
+        offset >= items.length || cursor !== version + '.' + offset)) {
+      throw new McpError(ErrorCode.InvalidParams, 'Invalid or stale tool cursor.');
+    }
+    const tools = [];
+    let bytes = 0;
+    for (let i = offset; i < items.length; i++) {
+      const { name, title, description, inputSchema, outputSchema, annotations } = items[i];
+      const tool = { name, title, description, inputSchema, outputSchema, annotations };
+      const size = jsz(tool);
+      if (tools.length && bytes + size > 128_000) return { tools, nextCursor: version + '.' + i };
+      tools.push(tool);
+      bytes += size;
+    }
+    return { tools };
+  }
+
   fingerprint(profile = null) {
+    if (profile?.toolMode === 'direct') {
+      const id = profile.servers[0];
+      const s = this.cfg.get().servers.find(x => x.id === id);
+      const visible = this.directVisible(s, this.states.get(id)).map(t => [t.name, t.schemaHash]);
+      return createHash('sha256').update(JSON.stringify(['direct', profile.id, id, visible])).digest('hex');
+    }
     const c = this.cfg.get();
     const summary = {
       descriptions: c.descriptions,
@@ -510,6 +555,9 @@ export class Catalog {
     state.lastUsed = now;
     state.pending = this.load(s, state).finally(() => {
       state.pending = null;
+      if (this.cfg.get().profiles.some(p => p.toolMode === 'direct' && p.servers.includes(s.id))) {
+        for (const listener of this.listeners) listener();
+      }
     });
     // Discovery can use the last complete catalog while a refresh is in flight.
     return canServeCache ? state : state.pending;
@@ -726,6 +774,8 @@ export class Catalog {
         error: s.enabled ? r?.error || null : null,
         oauthStatus: s.authMode === 'oauth' ? this.oauthStore?.getStatus(s.id) || 'required' : null,
         missingEnvKeys: missingEnvKeysFor(s),
+        directPreview: this.directVisible(s, r).map(({ name, title, description, inputSchema, outputSchema, annotations }) =>
+          ({ name, bytes: jsz({ name, title, description, inputSchema, outputSchema, annotations }) })),
         tools: r?.tools.map((t) => (toolNamesOnly ? { name: t.name } : this.view(s, t, true))) || []
       };
     });
@@ -908,7 +958,7 @@ export class Catalog {
     const profileStillAllows = () => {
       if (!profile) return true;
       const current = this.cfg.get().profiles.find((pr) => pr.id === profile.id && pr.token === profile.token);
-      return current !== undefined && profileAllows(current, id);
+      return current !== undefined && current.toolMode === profile.toolMode && profileAllows(current, id);
     };
     const s = entry();
     const allowed = profileStillAllows();
@@ -938,7 +988,7 @@ export class Catalog {
       });
       return answer('Gateway capacity reached.', true);
     }
-    const withDetails = () => !hasPrivateCredentials(s) && this.cfg.get().settings?.logDetails === true;
+    const withDetails = () => profile?.toolMode !== 'direct' && !hasPrivateCredentials(s) && this.cfg.get().settings?.logDetails === true;
     const args = withDetails() ? previewJson(a) : null;
     const argsFields = args ? { argsPreview: args.text, argsLossy: args.lossy } : {};
     this.calls++;
@@ -977,7 +1027,7 @@ export class Catalog {
         });
         return blocked();
       }
-      if (requireAllowlist && this.cfg.get().settings?.strictSchemaDrift !== false && this.isDrifted(curr, t)) {
+      if (requireAllowlist && (profile?.toolMode === 'direct' || this.cfg.get().settings?.strictSchemaDrift !== false) && this.isDrifted(curr, t)) {
         this.record({
           source,
           action: 'call_tool',
@@ -1029,6 +1079,8 @@ export class Catalog {
         r.inflight--;
         r.lastUsed = Date.now();
       }
+      if (profile?.toolMode === 'direct' && (!profileStillAllows() || r.invalid ||
+          !entry()?.enabled || !entry().allowlist.includes(n) || this.isDrifted(entry(), t))) return blocked();
       if (jsz(result) > 512_000) {
         this.record({
           source,

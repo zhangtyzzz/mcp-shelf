@@ -208,6 +208,7 @@ function profileSummary(st, p) {
     id: p.id,
     label: p.label,
     description: p.description,
+    toolMode: p.toolMode,
     scope: p.scope,
     servers: p.servers,
     endpoint: profileEndpoint(st, p.id)
@@ -1529,6 +1530,7 @@ export const COMMANDS = [
         text: rows.length
           ? table(rows, [
               ['ID', (p) => p.id],
+              ['MODE', (p) => p.toolMode],
               ['SCOPE', (p) => (p.scope === 'all' ? 'all' : p.servers.join(',') || '(none)')],
               ['ENDPOINT', (p) => p.endpoint]
             ])
@@ -1543,6 +1545,7 @@ export const COMMANDS = [
     details: 'Prints the new token once. Without --all or --server the profile grants no connection.',
     args: [{ name: 'id', required: true }],
     options: {
+      'tool-mode': { type: 'string', value: 'MODE', desc: 'gateway (default) or direct (one selected connection, original tool names).' },
       label: { type: 'string', value: 'TEXT', desc: 'Display name.' },
       description: { type: 'string', value: 'TEXT', desc: 'Where this profile is used.' },
       server: { type: 'string', multiple: true, value: 'ID', desc: 'Grant a connection (or a comma-separated list).' },
@@ -1557,6 +1560,7 @@ export const COMMANDS = [
       if (v.all && servers.length) throw usageError('Use either --all or --server.');
       const r = await client.api('POST', 'profiles', {
         id,
+        toolMode: v['tool-mode'],
         label: v.label,
         description: v.description,
         scope: v.all ? 'all' : 'selected',
@@ -1581,6 +1585,7 @@ export const COMMANDS = [
     summary: 'Change a profile label, description or connection scope (token unchanged).',
     args: [{ name: 'id', required: true }],
     options: {
+      'tool-mode': { type: 'string', value: 'MODE', desc: 'gateway (default) or direct (one selected connection, original tool names).' },
       label: { type: 'string', value: 'TEXT', desc: 'Display name.' },
       description: { type: 'string', value: 'TEXT', desc: 'Where this profile is used.' },
       server: { type: 'string', multiple: true, value: 'ID', desc: 'Replace the granted connections.' },
@@ -1596,6 +1601,7 @@ export const COMMANDS = [
       const p = await findProfile(client, ctx.positionals[0]);
       if (v.all && (v.selected || v.server || v['add-server'] || v['remove-server'])) throw usageError('--all cannot be combined with connection selections.');
       const payload = {};
+      if (v['tool-mode'] !== undefined) payload.toolMode = v['tool-mode'];
       if (v.label !== undefined) payload.label = v.label;
       if (v.description !== undefined) payload.description = v.description;
       let servers = p.servers;

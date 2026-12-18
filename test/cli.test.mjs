@@ -141,6 +141,10 @@ test('CLI drives every workbench action against a local gateway', { timeout: 60_
   assert.match(prof.token, /^[0-9a-f]{64}$/);
   assert.equal(prof.endpoint, app.url + '/mcp/laptop');
   assert.deepEqual(prof.servers, ['demo']);
+  assert.equal(prof.toolMode, 'gateway');
+  const direct = (await run(['profile', 'update', 'laptop', '--tool-mode', 'direct', '--json'])).json();
+  assert.equal(direct.toolMode, 'direct');
+  await run(['profile', 'update', 'laptop', '--tool-mode', 'gateway']);
   const unknownSrv = await run(['profile', 'add', 'x', '--server', 'ghost']);
   assert.equal(unknownSrv.code, 2);
   assert.equal((await run(['profile', 'token', 'laptop'])).out.trim(), prof.token);

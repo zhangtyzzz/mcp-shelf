@@ -71,6 +71,8 @@ Open the [local workbench](http://127.0.0.1:8787) and set up your first connecti
 
 See [integration examples](docs/integrations/README.md) for step-by-step setup and verification.
 
+**Direct mode** exposes one connection’s approved tools under their original names. In **Connect Agents**, create a profile and choose **Direct**, or run `mcp-shelf profile add native --server exa --tool-mode direct`. Use the profile URL. A delegated call tool can exercise the permissions of its upstream account. Review that account before approval.
+
 An upstream URL can include public query options such as `?bouquet=ptc`. Configure credentials separately under **Authentication**. Changing the query string resets tool approvals for that connection.
 
 Choose **Bearer token** under **Authentication** to paste an upstream token for encrypted storage or enter a reference such as `${MY_MCP_TOKEN}` to use an environment variable from the Shelf server process.
