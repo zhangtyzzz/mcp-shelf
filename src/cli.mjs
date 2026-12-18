@@ -1490,22 +1490,34 @@ export const COMMANDS = [
   {
     name: 'tool mark-read',
     group: 'tools',
-    summary: 'Mark definition changes as read for all administrators. Permissions stay unchanged.',
-    args: [{ name: 'tool_id', required: true, variadic: true }],
-    examples: [`${BIN} tool mark-read github/create_issue`],
+    summary: 'Mark selected or all definition changes as read for all administrators. Permissions stay unchanged.',
+    usage: '(<tool_id>... | --all [--server ID])',
+    args: [{ name: 'tool_id', variadic: true }],
+    options: {
+      all: { type: 'boolean', desc: 'Mark every current change as read.' },
+      server: { type: 'string', value: 'ID', desc: 'Limit --all to one connection.' }
+    },
+    examples: [`${BIN} tool mark-read github/create_issue`, `${BIN} tool mark-read --all`, `${BIN} tool mark-read --all --server github`],
     async run(ctx) {
+      const { all, server } = ctx.values;
+      if (all ? ctx.positionals.length : !ctx.positionals.length || server)
+        throw usageError('Specify tool IDs or --all [--server ID].');
       const client = ctx.client();
-      const done = [];
-      for (const id of ctx.positionals) {
+      const selected = new Set(ctx.positionals);
+      for (const id of selected) {
         const [sid, name] = splitToolId(id);
-        const s = await findServer(client, sid, { fresh: true });
-        if (!s.allowlist.includes(name)) throw new CliError(`${id} is not approved; use \`${BIN} tool approve ${id}\`.`);
-        const tool = s.tools.find(t => t.name === name);
-        if (!tool?.definitionChanged) continue;
-        await client.api('POST', 'tool-changes', { server: sid, name, readHash: tool.schemaHash });
-        done.push(id);
+        const s = await findServer(client, sid);
+        if (!s.allowlist.includes(name)) throw new CliError(`${id} is not approved.`);
       }
-      return { data: { read: done }, text: done.length ? `Marked as read: ${done.join(', ')}.` : 'No changes.' };
+      const servers = server ? [await findServer(client, server)] : (await client.state()).servers;
+      const items = servers.flatMap(s => s.tools
+        .filter(t => t.definitionChanged && (all || selected.has(t.tool_id)))
+        .map(t => ({ tool_id: t.tool_id, hash: t.schemaHash })));
+      const data = items.length ? await client.api('POST', 'tool-changes/mark-read', { items }) : { read: [], skipped: [] };
+      return { data, text: lines(
+        data.read.length ? `Marked as read: ${data.read.join(', ')}.` : 'No changes.',
+        data.skipped.length ? `Skipped outdated entries: ${data.skipped.join(', ')}.` : null
+      ) };
     }
   },
   {

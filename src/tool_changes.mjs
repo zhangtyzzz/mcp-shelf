@@ -1,6 +1,6 @@
 // Only the admin API sees historical definitions. Discovery and authorization
 // always use the current catalog, even when a snapshot is missing or unreadable.
-import { fail, rec } from './config.mjs';
+import { fail, rec, toolId } from './config.mjs';
 
 const snapshotLimit = 8 * 1024 * 1024;
 const maxFields = 80;
@@ -12,8 +12,7 @@ export function changed(server, tool) {
 
 // Capture one bounded, encrypted comparison point per approved tool. A legacy
 // hash can show that something changed but cannot reconstruct the old text.
-export function trackDefinitions(cfg, server, tools, readName) {
-  const config = cfg.get();
+export function trackDefinitions(cfg, server, tools, { config = cfg.get(), markRead = false } = {}) {
   const snapshots = { ...config.toolSnapshots };
   const hashes = Object.assign(Object.create(null), server.approvedHashes);
   const prefix = server.id + '/';
@@ -30,7 +29,7 @@ export function trackDefinitions(cfg, server, tools, readName) {
     const { name, schemaHash, legacyHash, definition } = tool;
     if (!approved.has(name)) continue;
     const id = prefix + name;
-    if (!hashes[name] || hashes[name] === legacyHash || readName === name) {
+    if (!hashes[name] || hashes[name] === legacyHash || markRead) {
       hashes[name] = schemaHash;
       size -= snapshots[id]?.length || 0;
       delete snapshots[id];
@@ -52,12 +51,41 @@ export function trackDefinitions(cfg, server, tools, readName) {
   };
 }
 
+// Only advance the versions visible when the administrator clicked. Refreshes,
+// revocations and reads in another tab can make individual rows stale.
+export function markChangesRead(cfg, states, items) {
+  if (!Array.isArray(items) || !items.length || items.length > 40 * 500)
+    throw fail('Expected a list of changed tools.');
+  const pending = new Map();
+  for (const item of items) {
+    if (!rec(item) || typeof item.tool_id !== 'string' || !toolId.test(item.tool_id) ||
+        typeof item.hash !== 'string' || !/^[a-f0-9]{12}$/.test(item.hash) || pending.has(item.tool_id))
+      throw fail('Expected distinct tool IDs and definition hashes.');
+    pending.set(item.tool_id, item.hash);
+  }
+
+  const read = [];
+  let config = cfg.get();
+  for (const server of config.servers) {
+    const tools = (states.get(server.id)?.tools || []).filter(tool => {
+      const id = server.id + '/' + tool.name;
+      if (!pending.has(id) || pending.get(id) !== tool.schemaHash || !changed(server, tool)) return false;
+      read.push(id);
+      pending.delete(id);
+      return true;
+    });
+    if (tools.length) config = trackDefinitions(cfg, server, tools, { config, markRead: true });
+  }
+  if (read.length) cfg.save(config);
+  return { read, skipped: [...pending.keys()] };
+}
+
 export function definitionChanges(cfg, server, tool, readHash) {
   if (!tool || !changed(server, tool))
     throw fail('No pending change for this tool. Refresh the catalog.', 409);
   if (readHash !== undefined) {
     if (tool.schemaHash !== readHash) throw fail('The tool changed again. Refresh the catalog.', 409);
-    cfg.save(trackDefinitions(cfg, server, [tool], tool.name));
+    cfg.save(trackDefinitions(cfg, server, [tool], { markRead: true }));
     return { ok: true };
   }
   const id = server.id + '/' + tool.name;

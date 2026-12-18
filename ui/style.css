@@ -709,6 +709,22 @@ code {
   gap: 10px;
   flex-wrap: wrap;
 }
+.change-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.mark-all-read {
+  padding: 3px 6px;
+  border-color: transparent;
+  background: transparent;
+  color: var(--accent);
+  box-shadow: none;
+}
+.mark-all-read:hover { text-decoration: underline; }
+#tool-results .panel-head { flex-wrap: wrap; }
+#tool-results .panel-head > .actions { margin-left: auto; }
 .change-link {
   background: var(--accent-soft);
   border-color: transparent;
@@ -1471,9 +1487,6 @@ dialog header small {
     grid-template-columns: minmax(0, 1fr);
   }
   .filters {
-    flex-wrap: wrap;
-  }
-  #tool-results .panel-head {
     flex-wrap: wrap;
   }
   #tool-results .panel-head > .actions {

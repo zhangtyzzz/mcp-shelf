@@ -8,7 +8,7 @@ Use a separate profile URL and credential for each audience. The main endpoint r
 
 Gateway and Direct keep existing grants for a tool under the same name on the same connection. New names start disabled. A change of connection identity still resets approvals. Calls must match the current input schema. A server can change behavior without changing its name or metadata, so grant access only to upstreams you trust.
 
-In **Tool Catalog**, select the changed count to filter the list. **View changes** compares the upstream title, description, inputs, outputs and annotations. **Mark as read** updates the comparison point for all admins. It leaves permissions untouched. From the CLI use `tool list --state changed`, `tool get <tool_id>` and `tool mark-read <tool_id>`.
+In **Tool Catalog**, select the changed count to filter the list. **View changes** compares the upstream title, description, inputs, outputs and annotations. **Mark as read** updates the comparison point for all admins. It leaves permissions untouched. **Mark all as read** handles every matching notice, including results beyond the display limit. Search and connection filters limit the action. Newer changes stay unread. From the CLI use `tool list --state changed`, `tool get <tool_id>` and `tool mark-read <tool_id>`. Use `tool mark-read --all` for the whole catalog or add `--server ID` to limit the scope.
 
 Shelf keeps one encrypted comparison snapshot per approved tool, up to 128,000 bytes per definition and 8 MiB for encrypted snapshots in total. Snapshots stay out of backups and MCP responses. Older installations and restored backups have only hashes. When a comparison is incomplete, the workbench indicates missing history. Details show up to 80 changed fields.
 
