@@ -53,6 +53,7 @@ const routeKeys = {
   tools: 'nav.tools',
   logs: 'nav.logs',
   meta: 'nav.meta',
+  skills: 'nav.skills',
   clients: 'nav.clients'
 };
 
@@ -1406,6 +1407,46 @@ function clients() {
   ];
 }
 
+function skillsView() {
+  const source = el('select', { 'aria-label': t('skills.source') },
+    el('option', { value: '' }, t('skills.local')),
+    state.servers.filter(s => s.transport === 'http' && s.enabled)
+      .map(s => el('option', { value: s.id }, s.label + ' (' + s.id + ')')));
+  const uri = el('input', { placeholder: 'skill://…/SKILL.md', 'aria-label': t('skills.uri'), hidden: true });
+  source.onchange = () => { uri.hidden = !source.value; };
+  const refresh = btn(t('skills.refresh'), e => run(e, () => request('skills/refresh', 'POST', {
+    server: source.value || undefined, uri: source.value && uri.value || undefined
+  }), out => out.rejected.length ? t('skills.rejected', { names: out.rejected.join(', ') }) : t('toast.refreshed')), 'primary');
+  const rows = state.skills.map(item => {
+    const route = 'skills/' + item.id;
+    const details = el('div');
+    const review = asyncBtn(t('skills.inspect'), async () => {
+      const { entry, version } = await request(route);
+      details.replaceChildren(
+        el('pre', { class: 'snippet' }, JSON.stringify(entry, null, 2)),
+        hint(t('skills.warning')),
+        btn(t('skills.approve'), e => run(e, () => request(route + '/approve', 'POST', { version }),
+          t('skills.saved')), 'mini primary')
+      );
+    }, 'mini', 'inspect-' + item.id);
+    const revoke = btn(t('skills.revoke'), e => {
+      if (confirm(t('skills.confirm', { name: item.name }))) run(e, () => request(route + '/revoke', 'POST'), t('skills.saved'));
+    }, 'mini danger');
+    return el('article', { class: 'inside' },
+      actions(el('b', {}, item.name), pill(item.server || t('skills.local')),
+        pill(t('skills.' + item.state), item.state === 'approved' ? 'ok' : 'warn'),
+        review, item.state === 'pending' ? null : revoke),
+      el('p', {}, item.description || item.id),
+      hint(t('skills.profiles', { names: item.profiles.join(', ') || '—' })), details);
+  });
+  return [
+    hero(t('skills.kicker'), t('nav.skills'), t('skills.sub')),
+    panel(t('skills.source'), null, el('div', { class: 'inside' },
+      actions(source, uri, refresh), hint(t(state.skillsRootConfigured ? 'skills.configured' : 'skills.setup')))),
+    panel(t('skills.catalog'), null, rows.length ? rows : el('p', { class: 'inside' }, t('skills.empty')))
+  ];
+}
+
 function render() {
   if (needsLogin) {
     renderLogin();
@@ -1416,7 +1457,7 @@ function render() {
     if (b.dataset.view === view) b.setAttribute('aria-current', 'page');
     else b.removeAttribute('aria-current');
   }
-  const views = { sources, tools, logs: logsView, meta, clients };
+  const views = { sources, tools, logs: logsView, meta, clients, skills: skillsView };
   const content = $('#content');
   preserveFocus(content, () => content.replaceChildren(...views[view]()));
   content.removeAttribute('aria-busy');
@@ -1739,6 +1780,11 @@ function openProfileEditor(pr, button) {
       )
     )
   );
+  const options = state.skills.filter(x => x.state === 'approved' || pr?.skillIds.includes(x.id));
+  $('#profile-skills-section').hidden = !options.length;
+  $('#profile-skills').replaceChildren(...options.map(x => el('label', { class: 'check' },
+    el('input', { type: 'checkbox', name: 'skill', value: x.id, checked: pr?.skillIds.includes(x.id) || false }),
+    x.name + ' (' + (x.server || t('skills.local')) + ')')));
   updateProfileScope();
   profileDialog.showModal();
   (pr ? pf('label') : pf('id')).focus();
@@ -1774,6 +1820,7 @@ profileForm.addEventListener('submit', async (e) => {
     id: pf('id').value,
     label: pf('label').value,
     description: pf('description').value,
+    skillIds: [...profileForm.querySelectorAll('input[name="skill"]:checked')].map(x => x.value),
     toolMode: pf('toolMode').value,
     scope: pf('scope').value,
     servers

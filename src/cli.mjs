@@ -208,6 +208,7 @@ function profileSummary(st, p) {
     id: p.id,
     label: p.label,
     description: p.description,
+    skillIds: p.skillIds,
     toolMode: p.toolMode,
     scope: p.scope,
     servers: p.servers,
@@ -570,6 +571,7 @@ const GROUPS = [
   ['auth', 'Remote sign-in'],
   ['servers', 'Connections (upstream MCP servers)'],
   ['tools', 'Tool permissions & testing'],
+  ['skills', 'Skill distribution'],
   ['profiles', 'Access profiles (scoped endpoints & tokens)'],
   ['agents', 'Connect agents'],
   ['backup', 'Import, export & restore'],
@@ -871,7 +873,7 @@ export const COMMANDS = [
         if (!checks.some((x) => x.check === c && x.level !== 'info')) add('ok', c, `${s.status}, ${sum.tools.approved} tool(s) approved`);
       }
       for (const p of st.profiles || []) {
-        if (p.scope === 'selected' && !p.servers.length) add('warn', `profile:${p.id}`, 'Selected scope with no connections grants nothing', `${BIN} profile update ${p.id} --add-server <id>`);
+        if (p.scope === 'selected' && !p.servers.length && !p.skillIds?.length) add('warn', `profile:${p.id}`, 'Selected scope with no connections grants nothing', `${BIN} profile update ${p.id} --add-server <id>`);
       }
       return doctorResult(checks);
     }
@@ -1517,6 +1519,43 @@ export const COMMANDS = [
   },
 
   // ---- profiles --------------------------------------------------------------
+  ...['list', 'refresh', 'inspect', 'approve', 'revoke'].map(action => ({
+    name: 'skill ' + action,
+    group: 'skills',
+    examples: [BIN + ' skill ' + action + ({
+      list: '', refresh: ' --server docs', inspect: ' <id>', approve: ' <id> --manifest-version <hash>', revoke: ' <id>'
+    })[action]],
+    summary: {
+      list: 'List discovered Skills and their approval states.',
+      refresh: 'Scan MCP_SHELF_SKILLS_ROOT or discover static Skills on an HTTP connection.',
+      inspect: 'Review a Skill manifest, source and version before approval.',
+      approve: 'Approve the exact manifest version returned by skill inspect.',
+      revoke: 'Remove Skill approval and all profile assignments.'
+    }[action],
+    args: ['inspect', 'approve', 'revoke'].includes(action) ? [{ name: 'id', required: true }] : [],
+    options: action === 'refresh' ? {
+      server: { type: 'string', value: 'ID', desc: 'HTTP connection with the MCP Skills extension.' },
+      uri: { type: 'string', value: 'URI', desc: 'Look up one skill:// entry on that connection.' }
+    } : action === 'approve' ? {
+      'manifest-version': { type: 'string', value: 'HASH', desc: 'Reviewed version from skill inspect.' }
+    } : {},
+    async run(ctx) {
+      const client = ctx.client();
+      const id = ctx.positionals[0];
+      if (id && !/^[a-z0-9-]{1,64}-[a-f0-9]{24}$/.test(id)) throw usageError('Use the ID from skill list.');
+      const { server, uri, 'manifest-version': version } = ctx.values;
+      if (uri && !server) throw usageError('--uri requires --server.');
+      if (action === 'approve' && !version) throw usageError('Supply --manifest-version from skill inspect.');
+      const route = id ? 'skills/' + id : 'skills';
+      const data = action === 'list' || action === 'inspect'
+        ? await client.api('GET', route)
+        : await client.api('POST', route + '/' + action, { server, uri, version }, { timeoutMs: 60000 });
+      return { data, text: data.skills ? lines(
+        table(data.skills, [['ID', x => x.id], ['SOURCE', x => x.server || 'local'], ['STATE', x => x.state]]),
+        data.rejected?.length ? 'Rejected: ' + data.rejected.join(', ') : ''
+      ) : JSON.stringify(data, null, 2) };
+    }
+  })),
   {
     name: 'profile list',
     group: 'profiles',
@@ -1545,6 +1584,7 @@ export const COMMANDS = [
     details: 'Prints the new token once. Without --all or --server the profile grants no connection.',
     args: [{ name: 'id', required: true }],
     options: {
+      skill: { type: 'string', multiple: true, value: 'ID', desc: 'Set the approved Skills for this profile.' },
       'tool-mode': { type: 'string', value: 'MODE', desc: 'gateway (default) or direct (one selected connection, original tool names).' },
       label: { type: 'string', value: 'TEXT', desc: 'Display name.' },
       description: { type: 'string', value: 'TEXT', desc: 'Where this profile is used.' },
@@ -1560,6 +1600,7 @@ export const COMMANDS = [
       if (v.all && servers.length) throw usageError('Use either --all or --server.');
       const r = await client.api('POST', 'profiles', {
         id,
+        skillIds: v.skill,
         toolMode: v['tool-mode'],
         label: v.label,
         description: v.description,
@@ -1585,10 +1626,12 @@ export const COMMANDS = [
     summary: 'Change a profile label, description or connection scope (token unchanged).',
     args: [{ name: 'id', required: true }],
     options: {
+      skill: { type: 'string', multiple: true, value: 'ID', desc: 'Set the approved Skills for this profile.' },
       'tool-mode': { type: 'string', value: 'MODE', desc: 'gateway (default) or direct (one selected connection, original tool names).' },
       label: { type: 'string', value: 'TEXT', desc: 'Display name.' },
       description: { type: 'string', value: 'TEXT', desc: 'Where this profile is used.' },
       server: { type: 'string', multiple: true, value: 'ID', desc: 'Replace the granted connections.' },
+      'clear-skills': { type: 'boolean', desc: 'Remove all Skill assignments.' },
       'add-server': { type: 'string', multiple: true, value: 'ID', desc: 'Grant another connection.' },
       'remove-server': { type: 'string', multiple: true, value: 'ID', desc: 'Stop granting a connection.' },
       all: { type: 'boolean', desc: 'Switch to all enabled connections.' },
@@ -1601,6 +1644,8 @@ export const COMMANDS = [
       const p = await findProfile(client, ctx.positionals[0]);
       if (v.all && (v.selected || v.server || v['add-server'] || v['remove-server'])) throw usageError('--all cannot be combined with connection selections.');
       const payload = {};
+      if (v.skill && v['clear-skills']) throw usageError('Use either --skill or --clear-skills.');
+      if (v.skill || v['clear-skills']) payload.skillIds = v.skill || [];
       if (v['tool-mode'] !== undefined) payload.toolMode = v['tool-mode'];
       if (v.label !== undefined) payload.label = v.label;
       if (v.description !== undefined) payload.description = v.description;
@@ -2164,6 +2209,7 @@ export const ENV_VARS = {
   MCP_SHELF_URL: 'Target gateway URL for admin commands.',
   MCP_SHELF_ADMIN_PASSWORD: 'Remote-mode admin password; the CLI signs in automatically when it is set.',
   MCP_SHELF_HOME: 'Data directory (config.json, oauth/, server.pid, cli-sessions.json). Default ~/.config/mcp-shelf.',
+  MCP_SHELF_SKILLS_ROOT: 'Read-only parent directory of local Skill folders. Local discovery is off by default.',
   MCP_SHELF_PORT: 'Local gateway port. Default 8787.'
 };
 

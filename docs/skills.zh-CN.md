@@ -1,0 +1,43 @@
+# 分发技能
+
+[English](skills.md) · [CLI 参考](cli.md)
+
+MCP Shelf 通过带认证的 Streamable HTTP 权限视角分发[静态 Agent Skills](https://modelcontextprotocol.io/extensions/skills/overview)。每个技能包含 SKILL.md 和可选的配套文件。Shelf 不执行文件，也不会修改已安装的技能。
+
+## 从本地目录发布
+
+1. 启动时设置只读父目录。例如运行 `MCP_SHELF_SKILLS_ROOT=/srv/skills mcp-shelf serve`，即可发现 `/srv/skills/review/SKILL.md`。Docker 使用只读挂载，环境变量填写容器内路径。默认关闭本地发现。
+2. 在**技能**页选择**本地目录**，点击**发现技能**。先检查源文件，再审核清单并授权当前版本。客户端可能执行脚本，文件摘要只能验证内容一致性，不能判断来源是否可信。
+3. 在**接入 Agent**中新建或编辑权限视角，勾选技能并保存。未选择任何连接的视角也可分发本地技能。工具需单独授权。
+4. 在支持扩展的客户端中使用该视角的 URL 和 OAuth 或 Bearer 令牌，验证能列出技能、按 URI 获取清单并读取相对路径引用的文件。主入口不分发技能。
+
+目录名须与 YAML 前置元数据的 name 一致，使用小写字母、数字和单个连字符，最多 64 个字符。description 不能为空。单个技能最多 512 个文件、16 MiB。隐藏文件、链接、异常路径或常见密钥文件名可能导致整包被拒。请使用专用目录并自行检查敏感内容。一次最多发现 128 个技能。
+
+## 从上游发布
+
+在技能页选择已启用的 Streamable HTTP 连接。上游需支持新版服务发现、Skills 扩展和静态清单。未列出的条目可输入具体的 `skill://…/SKILL.md` 地址查询。Shelf 先获取清单，按需通过原连接读取文件。权限视角还需包含该连接。OAuth 凭据过期时，在连接管理中重新授权。
+
+请在正文中使用相对路径。Shelf 按来源和原始条目 URI 分配独立命名空间。暂不支持动态清单、远程目录读取、非规范路径及其他 URI 方案。
+
+## 命令行
+
+根据来源选择一条发现命令。以下 ID 与版本请替换为实例实际返回的值。
+
+```sh
+mcp-shelf skill refresh
+mcp-shelf skill refresh --server docs
+mcp-shelf skill list
+mcp-shelf skill inspect <id> --json
+mcp-shelf skill approve <id> --manifest-version <version>
+mcp-shelf profile add reader --skill <id>
+mcp-shelf profile update reader --server docs --skill <remote-id>
+mcp-shelf connect --profile reader
+```
+
+多次传入 `--skill` 可一次指定多个条目，替换原有选择。用 `profile update reader --clear-skills` 清空视角的技能，或用 `skill revoke <id>` 撤销单个技能的授权并移除全部分配。
+
+## 兼容与恢复
+
+使用 MCP `2026-07-28` 的 `server/discover`、`skills/list`、`skills/get` 和 `resources/read`。官方 TypeScript 客户端 v2 需设置 `versionNegotiation: { mode: 'auto' }`，再用 `SkillsClient` 读取。只走旧版握手的客户端及本地 stdio 桥保留原有工具接口。新版 HTTP 暂未提供订阅、目录读取及新版 Tasks 扩展。
+
+检测到清单变更或校验失败时会冻结访问。请重新发现、核对来源并授权当前版本。撤销会阻止后续读取，已下载文件可能仍在客户端。网关备份不含技能正文、审批和分配记录，恢复后需要重新发现、审核和分配。

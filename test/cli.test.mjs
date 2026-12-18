@@ -409,3 +409,25 @@ test('CLI help: manifest covers every command and docs/cli.md is up to date', as
   const docs = fs.readFileSync(new URL('../docs/cli.md', import.meta.url), 'utf8');
   assert.equal(docs, markdown, 'Regenerate with: node src/main.mjs help --markdown > docs/cli.md');
 });
+
+test('CLI reviews and assigns a versioned local Skill', async t => {
+  const dir = tmp('shelf-cli-skills-');
+  const skillsRoot = path.join(dir, 'fixtures');
+  fs.mkdirSync(path.join(skillsRoot,'review'), {recursive:true});
+  fs.writeFileSync(path.join(skillsRoot,'review','SKILL.md'),'---\nname: review\ndescription: Review docs\n---\n');
+  const app = await launch({dir,port:0,skillsRoot});
+  t.after(async()=>{await app.close(); fs.rmSync(dir,{recursive:true,force:true});});
+  const run = async (...args) => {
+    const result = await cli([...args,'--json'], {env:{MCP_SHELF_URL:app.url, MCP_SHELF_HOME:dir}});
+    assert.equal(result.code,0,result.err);
+    return result.json();
+  };
+  const {skills:[{id}]} = await run('skill','refresh');
+  const {version} = await run('skill','inspect',id);
+  await run('skill','approve',id,'--manifest-version',version);
+  const pr = await run('profile','add','reader','--skill',id);
+  assert.deepEqual(pr.skillIds,[id]);
+  assert.deepEqual((await run('profile','update','reader','--clear-skills')).skillIds,[]);
+  await run('skill','revoke',id);
+  assert.equal((await run('skill','list')).skills[0].state,'pending');
+});

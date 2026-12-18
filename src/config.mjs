@@ -485,6 +485,7 @@ export function profile(v) {
     label: limited(v.label, 'Profile label', 100) || v.id,
     description: limited(v.description, 'Profile description', 400),
     token: tok,
+    skillIds: [...new Set(array(v.skillIds, id => /^[a-z0-9-]{1,64}-[a-f0-9]{24}$/.test(id), 'Skill IDs', 64))],
     toolMode,
     scope: v.scope,
     servers: v.scope === 'all' ? [] : servers
@@ -605,6 +606,7 @@ export function openConfig(dir) {
   }
   let cfg = {
     ...raw,
+    skillApprovals: rec(raw.skillApprovals) ? raw.skillApprovals : {},
     version: CONFIG_VERSION,
     descriptions: descriptions(raw.descriptions),
     settings: normalizeSettings(raw.settings),
@@ -675,7 +677,7 @@ export function createBackup(config) {
     version: BACKUP_VERSION,
     descriptions: config.descriptions,
     settings: config.settings,
-    profiles: config.profiles.map(({ token: _token, ...profile }) => profile),
+    profiles: config.profiles.map(({ token: _token, skillIds: _skills, ...profile }) => profile),
     servers: config.servers
   };
 }
@@ -693,7 +695,7 @@ export function restoreBackup(backup, current) {
   const profiles = backup.profiles.map((entry) => {
     if (!rec(entry)) throw fail('Invalid access profile in backup.');
     const existing = current.profiles.find((item) => item.id === entry.id);
-    return profile({ ...entry, token: existing?.token });
+    return profile({ ...entry, skillIds: [], token: existing?.token });
   });
   if (new Set(servers.map((item) => item.id)).size !== servers.length ||
       new Set(profiles.map((item) => item.id)).size !== profiles.length) {
@@ -701,6 +703,7 @@ export function restoreBackup(backup, current) {
   }
   return {
     ...current,
+    skillApprovals: {},
     descriptions: descriptions(backup.descriptions),
     settings: normalizeSettings(backup.settings),
     profiles,
