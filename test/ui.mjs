@@ -517,7 +517,15 @@ try {
   const decorate = async route => {
     const response = await route.fetch();
     const state = await response.json();
-    for (const tool of state.servers.find(s => s.id === 'demo')?.tools || []) {
+    const demo = state.servers.find(s => s.id === 'demo');
+    demo.allowlist = ['echo', 'changed'];
+    demo.tools.push({ ...demo.tools[0], tool_id:'demo/changed', name:'changed', schemaDrifted:true });
+    for (const tool of demo.tools) {
+      if (tool.name === 'add') {
+        tool.title = 'LongTitle'.repeat(15);
+        tool.description = 'Multi-step research and comparison across sources. '.repeat(10);
+        tool.annotations = { readOnlyHint:true, idempotentHint:true };
+      }
       tool.icons = tool.name === 'echo'
         ? [{ src: 'https://example.com/icon.png' }]
         : [{ src: 'data:image/png;base64,iVBORw0KGgo=' }];
@@ -531,6 +539,36 @@ try {
   const cardOf = id => p.locator('.tool').filter({ has: p.getByRole('heading', { name: id, exact: true }) });
   assert.equal(await cardOf('demo/echo').locator('img').count(), 0);
   assert.equal(await cardOf('demo/add').locator('img.tool-icon').count(), 1);
+  // Long copy and a separate re-approval action must not move the access columns.
+  for (const locale of ['zh-CN', 'en']) {
+    await p.locator('#lang-select').selectOption(locale);
+    await cardOf('demo/changed').locator('[data-key="reapprove:demo/changed"]').waitFor();
+    for (const width of [1360, 850, 390, 320]) {
+      await p.setViewportSize({width, height:880});
+      const bulk = await p.locator('#tool-results .panel-head button').evaluateAll(buttons =>
+        buttons.map(b => b.getBoundingClientRect().top));
+      assert.equal(bulk.length, 2);
+      assert.equal(bulk[0], bulk[1]);
+      const controls = await p.locator('.tool-top > .actions').evaluateAll(rows =>
+        rows.map(row => Array.from(row.children, node => {
+          const {x,y,width,height} = node.getBoundingClientRect();
+          return {x, width, center:y+height/2};
+        })));
+      assert.equal(controls.length, 3);
+      for (const [status, toggle] of controls) {
+        assert.ok(Math.abs(status.center - toggle.center) < 1);
+        assert.equal(status.x, controls[0][0].x);
+        assert.equal(toggle.x, controls[0][1].x);
+        assert.ok(status.x + status.width < toggle.x && toggle.x + toggle.width <= width);
+      }
+      const badges = await cardOf('demo/add').locator('.badge').evaluateAll(nodes =>
+        nodes.map(n => n.getBoundingClientRect().top));
+      assert.equal(badges.length, 2);
+      assert.equal(badges[0], badges[1]);
+      assert.ok(await p.locator('.tool').evaluateAll(rows => rows.every(r => r.scrollWidth <= r.clientWidth)));
+    }
+  }
+  await p.setViewportSize({width:1360, height:880});
   await p.getByRole('button', { name: /Activity/ }).click();
   assert.equal(await p.getByRole('combobox', { name: 'Max entries' }).inputValue(), '123');
   assert.equal(await p.getByRole('combobox', { name: 'Stdio idle sleep' }).inputValue(), '7');

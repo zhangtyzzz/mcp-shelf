@@ -2,6 +2,10 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.10.0-alpha.6] - 2026-12-18
+
+- Align tool access badges and buttons across the catalog. Long descriptions use the full row, and narrow screens keep the access controls together below the title.
+
 ## [0.10.0-alpha.5] - 2026-12-18
 
 - Approve a pending Skill from its catalog row. Keep files, saved instructions and the technical manifest under Details. The server still checks the exact version.

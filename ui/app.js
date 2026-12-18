@@ -724,6 +724,7 @@ function toolCard(s, tl) {
     ? tl.icons.find((i) => typeof i?.src === 'string' && i.src.startsWith('data:image/'))
     : undefined;
   const allowed = has && s.enabled && !tl.schemaDrifted;
+  const badges = annotationBadges(tl.annotations);
 
   return el(
     'article',
@@ -733,30 +734,25 @@ function toolCard(s, tl) {
       { class: 'tool-top' },
       el(
         'div',
-        {},
-        el(
-          'div',
-          { class: 'tool-title' },
-          icon ? el('img', { class: 'tool-icon', src: icon.src, alt: '' }) : null,
-          el('h2', { class: 'mono' }, tl.tool_id),
-          tl.title ? el('span', { class: 'sub' }, tl.title) : null,
-          tl.schemaDrifted
-            ? el('span', { class: 'pill warn', title: t('tools.schemaDriftedTip') }, t('tools.schemaDrifted'))
-            : null,
-          ...annotationBadges(tl.annotations)
-        ),
-        el('p', {}, tl.description || t('tools.noDesc'))
+        { class: 'tool-title' },
+        icon ? el('img', { class: 'tool-icon', src: icon.src, alt: '' }) : null,
+        el('h2', { class: 'mono' }, tl.tool_id),
+        tl.title ? el('span', { class: 'sub' }, tl.title) : null,
+        badges.length ? actions(badges) : null,
+        tl.schemaDrifted
+          ? actions(
+              el('span', { class: 'pill warn', title: t('tools.schemaDriftedTip') }, t('tools.schemaDrifted')),
+              btn(
+                t('tools.reapprove'),
+                (e) => run(e, () => update(s, { reapproveTool: tl.name }), t('toast.reapproved')),
+                'mini primary',
+                'reapprove:' + tl.tool_id
+              )
+            )
+          : null
       ),
       actions(
         pill(allowed ? t('tools.allowed') : t('tools.blocked'), allowed ? 'ok' : tl.schemaDrifted ? 'warn' : ''),
-        tl.schemaDrifted
-          ? btn(
-              t('tools.reapprove'),
-              (e) => run(e, () => update(s, { reapproveTool: tl.name }), t('toast.reapproved')),
-              'mini primary',
-              'reapprove:' + tl.tool_id
-            )
-          : null,
         btn(
           has ? t('tools.revoke') : t('tools.allow'),
           (e) =>
@@ -775,6 +771,7 @@ function toolCard(s, tl) {
         )
       )
     ),
+    el('p', {}, tl.description || t('tools.noDesc')),
     detailsEl
   );
 }
