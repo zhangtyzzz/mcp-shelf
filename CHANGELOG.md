@@ -2,6 +2,11 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.10.0-alpha.9] - 2026-12-18
+
+- Switch between Gateway and Direct while keeping connection scope, tool grants and Skills. Direct supports multiple connections and All with stable namespaced tools. A single selection keeps original names.
+- Before downgrading to alpha.8, switch Direct profiles with anything other than one selected connection back to Gateway.
+
 ## [0.10.0-alpha.8] - 2026-12-18
 
 - Mark all matching tool changes as read in one action in Tool Catalog or with `tool mark-read --all`. Preserve grants and leave newer changes unread.

@@ -2146,11 +2146,6 @@ function openProfileEditor(pr, button) {
       )
     )
   );
-  const directServer = pf('directServer');
-  directServer.replaceChildren(el('option', {value:'', disabled:true}, t('profiles.one')),
-    ...state.servers.map(s => el('option', {value:s.id}, s.label + ' (' + s.id + ')')));
-  directServer.value = '';
-  directServer.disabled = true;
   const filter = $('#profile-connection-filter');
   filter.hidden = state.servers.length < 6;
   filter.onkeydown = e => { if (e.key === 'Enter') e.preventDefault(); };
@@ -2167,47 +2162,52 @@ function openProfileEditor(pr, button) {
   (pr ? pf('label') : pf('id')).focus();
 }
 
-function gatewaySelection() {
-  return [...profileForm.querySelectorAll('input[name="srv"]:checked')].map(x => x.value);
+// Keep configured order and any saved IDs missing from this catalog snapshot.
+function profileSelection(name, previous = []) {
+  const selected = new Set(previous);
+  for (const box of profileForm.querySelectorAll(`input[name="${name}"]`)) {
+    if (box.checked) selected.add(box.value);
+    else selected.delete(box.value);
+  }
+  return [...selected];
 }
 
 function updateProfileScope() {
   const direct = pf('toolMode').value === 'direct';
-  const target = pf('directServer');
-  if (direct && target.disabled) {
-    const ids = pf('scope').value === 'all'
-      ? state.servers.filter(s => s.enabled).map(s => s.id) : gatewaySelection();
-    if (ids.length === 1) target.value = ids[0];
-    else if (!ids.includes(target.value)) target.value = '';
-  }
-  target.disabled = !direct;
-  target.parentElement.hidden = !direct;
-  pf('scope').parentElement.hidden = direct;
-  $('#profile-server-fields').hidden = direct || pf('scope').value !== 'selected';
+  const all = pf('scope').value === 'all';
+  $('#profile-server-fields').hidden = all;
   $('#direct-details').hidden = !direct;
-  profileForm.querySelector('[type=submit]').disabled = direct && !target.value;
-  const selected = new Set(direct ? [target.value] : gatewaySelection());
+  const selected = new Set(profileSelection('srv', editingProfile?.servers));
   const filter = $('#profile-connection-filter');
-  filter.hidden = direct || state.servers.length < 6;
+  filter.hidden = state.servers.length < 6;
   const query = filter.hidden ? '' : filter.value.trim().toLowerCase();
   const labels = $('#profile-servers').children;
   for (const [index, grant] of grantRows.entries()) {
     const filtered = !labels[index].textContent.toLowerCase().includes(query);
     labels[index].hidden = filtered;
-    grant.row.hidden = filtered || ((direct || pf('scope').value !== 'all') && !selected.has(grant.id));
+    grant.row.hidden = filtered || (!all && !selected.has(grant.id));
     if (!grant.row.hidden) grant.update();
   }
   $('#profile-no-results').hidden = !query || [...labels].some(label => !label.hidden);
   $('#profile-grants').hidden = !grantRows.some(g => !g.row.hidden);
   if (!direct) return;
-  const server = selected.size === 1 && state.servers.find(s => selected.has(s.id));
-  const grant = server && grantRows.find(g => g.id === server.id);
-  const tools = grant ? server.directPreview.filter(tool => grant.allows(tool.name)) : [];
-  $('#direct-preview').textContent = server ? [
-    t('profiles.preview', { count: tools.length, bytes: tools.reduce((n, t) => n + t.bytes, 0),
-      pending: server.tools.length - tools.length }),
-    ...tools.map(t => t.name)
-  ].join(' · ') : '';
+  const names = [];
+  let bytes = 0, total = 0;
+  for (const [index, grant] of grantRows.entries()) {
+    if (!all && !selected.has(grant.id)) continue;
+    const server = state.servers[index];
+    total += server.tools.length;
+    for (const tool of server.directPreview) {
+      if (!grant.allows(tool.name)) continue;
+      const name = all || selected.size > 1 ? tool.qualifiedName : tool.name;
+      names.push(name);
+      bytes += tool.bytes + name.length - tool.name.length;
+    }
+  }
+  $('#direct-preview').textContent = [
+    t('profiles.preview', { count: names.length, bytes, pending: total - names.length }),
+    ...names.sort()
+  ].join(' · ');
 }
 
 profileForm.addEventListener('change', updateProfileScope);
@@ -2218,8 +2218,7 @@ profileForm.addEventListener('submit', async (e) => {
   e.preventDefault();
   const errNode = $('#profile-error');
   errNode.textContent = '';
-  const direct = pf('toolMode').value === 'direct';
-  const servers = direct ? [pf('directServer').value] : gatewaySelection();
+  const servers = profileSelection('srv', editingProfile?.servers);
   const toolGrants = { ...editingProfile?.toolGrants };
   for (const grant of grantRows) {
     const names = grant.value();
@@ -2231,9 +2230,9 @@ profileForm.addEventListener('submit', async (e) => {
     id: pf('id').value,
     label: pf('label').value,
     description: pf('description').value,
-    skillIds: [...profileForm.querySelectorAll('input[name="skill"]:checked')].map(x => x.value),
+    skillIds: profileSelection('skill', editingProfile?.skillIds),
     toolMode: pf('toolMode').value,
-    scope: direct ? 'selected' : pf('scope').value,
+    scope: pf('scope').value,
     servers
   };
   const submit = profileForm.querySelector('[type=submit]');

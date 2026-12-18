@@ -1698,7 +1698,7 @@ export const COMMANDS = [
     options: {
       ...grantOptions,
       skill: { type: 'string', multiple: true, value: 'ID', desc: 'Set the approved Skills for this profile.' },
-      'tool-mode': { type: 'string', value: 'MODE', desc: 'gateway (default) or direct (one selected connection, original tool names).' },
+      'tool-mode': { type: 'string', value: 'MODE', desc: 'gateway (default) or direct. Multiple connections and --all use connection__tool names.' },
       label: { type: 'string', value: 'TEXT', desc: 'Display name.' },
       description: { type: 'string', value: 'TEXT', desc: 'Where this profile is used.' },
       server: { type: 'string', multiple: true, value: 'ID', desc: 'Grant a connection (or a comma-separated list).' },
@@ -1742,7 +1742,7 @@ export const COMMANDS = [
     options: {
       ...grantOptions,
       skill: { type: 'string', multiple: true, value: 'ID', desc: 'Set the approved Skills for this profile.' },
-      'tool-mode': { type: 'string', value: 'MODE', desc: 'gateway (default) or direct (one selected connection, original tool names).' },
+      'tool-mode': { type: 'string', value: 'MODE', desc: 'gateway (default) or direct. Multiple connections and --all use connection__tool names.' },
       label: { type: 'string', value: 'TEXT', desc: 'Display name.' },
       description: { type: 'string', value: 'TEXT', desc: 'Where this profile is used.' },
       server: { type: 'string', multiple: true, value: 'ID', desc: 'Replace the granted connections.' },

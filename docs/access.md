@@ -4,6 +4,12 @@
 
 Use a separate profile URL and credential for each audience. The main endpoint reaches all globally approved tools. It never distributes Skills. Assigning a tool to a profile cannot enable a disabled connection or approve an upstream tool.
 
+## Switch tool exposure
+
+In **Connect Agents**, change **Tool exposure** or run `mcp-shelf profile update reader --tool-mode direct`. Switch back with `--tool-mode gateway`. Both modes share the connection scope, tool rules, Skills, URL and token. Reconnect clients to refresh their tool lists.
+
+Gateway offers `list_mcps`, `search_tool` and `call_tool`. Direct lists the authorized tools themselves. One explicitly selected connection keeps original names. For multiple selections or **All**, use names such as `parallel__web_search`. A temporary outage leaves other names intact. Long or ambiguous names use a shortened alias with a hash. Copy the exact name from the preview or `tools/list`. Permissions still use original names. An empty selection exposes no tools.
+
 ## Definition changes
 
 Gateway and Direct keep existing grants for a tool under the same name on the same connection. New names start disabled. A change of connection identity still resets approvals. Calls must match the current input schema. A server can change behavior without changing its name or metadata, so grant access only to upstreams you trust.

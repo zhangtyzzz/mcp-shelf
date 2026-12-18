@@ -1478,6 +1478,82 @@ test('batch reads advance only the displayed versions in a single save across co
  assert.deepEqual((await batch([b,d])).read,[b.tool_id,d.tool_id]);
 });
 
+test('mode changes preserve access, route duplicate names and isolate offline connections', async t => {
+ const f = await fixture(t);
+ const source = demoSource(['add','echo']);
+ for (const id of ['first','second','hidden']) await f.api('servers','POST',{...source,id},201);
+ const grants = { first:['echo'], second:['echo','add'], hidden:[] };
+ const {token} = await f.api('profiles','POST',{id:'multi',servers:['second','first'],toolGrants:grants},201);
+ const c = new Client({name:'multi',version:'1'});
+ t.after(() => c.close());
+ await c.connect(httpClient(f.app.url+'/mcp/multi',{Authorization:'Bearer '+token}));
+ const names = async () => (await c.listTools()).tools.map(x => x.name);
+ const change = patch => f.api('profiles/multi','PUT',patch);
+ const initial = f.app.config.get().profiles[0];
+ assert.equal((await data(c,'search_tool',{tool_id:'first/add'})).total,0);
+ await change({toolMode:'direct'});
+ assert.deepEqual(f.app.config.get().profiles[0],{...initial,toolMode:'direct'});
+ assert.deepEqual(await names(),['first__echo','second__add','second__echo']);
+ for (const id of ['first','second']) {
+  assert.equal((await data(c,id+'__echo',{text:id})).echo,id);
+  assert.ok(f.app.catalog.logs.some(l=>l.target === id+'/echo' && l.status === 'ok'));
+ }
+ for (const name of ['first__add','hidden__add','add','second__first__add','call_tool']) {
+  assert.equal((await call(c,name,{a:2,b:3})).isError,true);
+ }
+ const {task} = await c.request({method:'tools/call',params:{name:'second__add',arguments:{a:2,b:3},task:{}}},CreateTaskResultSchema);
+ const result = () => c.request({method:'tasks/result',params:{taskId:task.taskId}},CallToolResultSchema);
+ assert.equal((await result()).structuredContent.sum,5);
+ await change({toolMode:'gateway'});
+ assert.deepEqual(f.app.config.get().profiles[0],initial);
+ assert.deepEqual(await names(),['list_mcps','search_tool','call_tool']);
+ assert.equal((await data(c,'call_tool',{tool_id:'second/add',arguments:{a:2,b:3}})).sum,5);
+ assert.equal((await call(c,'call_tool',{tool_id:'first/add',arguments:{a:2,b:3}})).isError,true);
+ await change({toolMode:'direct',scope:'all'});
+ assert.deepEqual(await names(),['first__echo','second__add','second__echo']);
+ await change({toolGrants:{...grants,second:[]}});
+ await assert.rejects(result(),/Unknown task/);
+ assert.deepEqual(await names(),['first__echo']);
+ assert.equal((await call(c,'second__add',{a:2,b:3})).isError,true);
+ await change({servers:['first','dead'],toolGrants:grants});
+ await f.api('servers','POST',{id:'dead',enabled:true,transport:'http',url:'http://127.0.0.1:1/mcp',allowlist:['echo']},201);
+ assert.deepEqual(await names(),['first__echo']);
+ assert.equal((await data(c,'first__echo',{text:'ok'})).echo,'ok');
+ await change({servers:[]});
+ assert.deepEqual(await names(),[]);
+ assert.equal((await call(c,'first__echo',{text:'no'})).isError,true);
+});
+
+test('direct pagination binds the entire authorized catalog and handles ambiguous aliases', async t => {
+ const f = await fixture(t);
+ const pairs = [['a','b__echo'],['a__b','echo'],['a_', 'echo'],['long','x'.repeat(128)]];
+ const catalog = f.app.catalog;
+ for (const [id,name] of pairs) {
+  await f.api('servers','POST',{...demoSource([name]),id},201);
+  catalog.states.set(id,{status:'ready',at:Date.now(),tools:[{name,description:'x'.repeat(65000),schemaHash:'v1',inputSchema:{type:'object'}}]});
+ }
+ await f.api('profiles','POST',{id:'all',scope:'all',toolMode:'direct'},201);
+ const profile = f.app.config.get().profiles[0];
+ const aliases = (await f.get()).servers.map(s=>s.directPreview[0].qualifiedName);
+ assert.equal(new Set(aliases).size,4);
+ for (const [i,alias] of aliases.entries()) {
+  assert.match(alias,/^[a-zA-Z0-9_.-]{1,64}$/);
+  assert.equal(catalog.directTarget(profile,alias),pairs[i].join('/'));
+ }
+ let cursor, firstCursor;
+ const names = [];
+ do {
+  const page = await catalog.directTools(profile,cursor);
+  names.push(...page.tools.map(t=>t.name));
+  cursor = page.nextCursor;
+  firstCursor ||= cursor;
+ } while (cursor);
+ assert.ok(firstCursor);
+ assert.deepEqual(names,aliases.sort());
+ catalog.states.get('long').tools[0].schemaHash = 'v2';
+ await assert.rejects(catalog.directTools(profile,firstCursor),/stale tool cursor/);
+});
+
 test('direct profile preserves delegated names, validates arguments, scopes tasks and fails closed', async t => {
  const f = await fixture(t);
  let calls = 0, revision = 1;
@@ -1500,9 +1576,6 @@ test('direct profile preserves delegated names, validates arguments, scopes task
  await f.api('servers','POST',source,201);
  await f.api('servers/native/refresh','POST');
  await f.api('servers/native','PUT',{ ...source, allowlist:['call_tool','search_tool'] });
- for (const servers of [[], ['native','other']]) {
-  await f.api('profiles','POST',{ id:'bad', servers, toolMode:'direct' },400);
- }
  const profile = await f.api('profiles','POST',{id:'one',servers:['native'],toolMode:'direct'},201);
  const c = new Client({name:'direct',version:'1'});
  t.after(() => c.close());

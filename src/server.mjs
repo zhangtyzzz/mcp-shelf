@@ -420,7 +420,7 @@ export async function launch({
   const resolveCall = (profile, name, args) => {
     if (profile?.toolMode === 'direct') {
       if (!toolName.test(name)) throw new McpError(ErrorCode.InvalidParams, 'Invalid tool name.');
-      return { tool_id: profile.servers[0] + '/' + name, arguments: args };
+      return { tool_id: cat.directTarget(profile, name), arguments: args };
     }
     if (!checks.get(name)?.(args)) {
       throw new McpError(ErrorCode.InvalidParams, 'Unknown meta-tool or invalid arguments.');
@@ -430,7 +430,7 @@ export async function launch({
 
   const callModern = async (profile, { name, arguments: args = {} }, extra) => {
     const a = resolveCall(profile, name, args);
-    if (a) return cat.call(a, extra, profile);
+    if (a) return a.tool_id ? cat.call(a, extra, profile) : answer('Tool unavailable or not allowed.', true);
     return answer(await (name === 'list_mcps' ? cat.list(args, profile) : cat.search(args, profile)));
   };
 
@@ -442,6 +442,10 @@ export async function launch({
         const { name, arguments: args = {}, task: taskParams } = params;
         const a = resolveCall(activeProfile, name, args);
         if (!a) return answer(await (name === 'list_mcps' ? cat.list(args, activeProfile) : cat.search(args, activeProfile)));
+        if (!a.tool_id) {
+          if (taskParams) throw new McpError(ErrorCode.InvalidParams, 'Tool unavailable or not allowed.');
+          return answer('Tool unavailable or not allowed.', true);
+        }
         if (taskParams && typeof taskParams === 'object') {
           const [serverId, tool] = a.tool_id.split('/');
           const visible = () => cat.canCall(activeProfile, serverId, tool);
