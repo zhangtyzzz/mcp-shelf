@@ -7,9 +7,9 @@
 [![Zero Build](https://img.shields.io/badge/ui-zero--build%20ESM-5856d6)](#)
 [![i18n](https://img.shields.io/badge/i18n-en%20%7C%20zh--CN-2b644d)](#internationalization)
 
-**Configure MCP servers once. Share them across every AI agent — locally or self-hosted.**
+**Share MCP tools and Agent Skills across your agents. Control what each one can use.**
 
-MCP Shelf is a lightweight, zero-build Model Context Protocol (MCP) gateway and web workbench. Instead of duplicating upstream MCP configs across Grok Build, Codex, Claude Code, and Google Antigravity — or bloating every session with dozens of massive JSON tool schemas — each client registers **only MCP Shelf**.
+MCP Shelf is a lightweight, zero-build MCP gateway and workbench. Run it locally or host it yourself. Give each project a profile with its own endpoint, approved tools and reviewed Skills. Clients can discover tools through the gateway or use a direct profile to see one server’s original tool names.
 
 > [!TIP]
 > **AI agents start here.** Every workbench action is also a `mcp-shelf` CLI command with `--json` output: deploy, add connections, approve tools, scope access profiles, connect clients, export and import. Run `mcp-shelf help --json` for the machine-readable manifest, or jump to [CLI for AI agents](#cli-for-ai-agents).
@@ -24,6 +24,7 @@ MCP Shelf is a lightweight, zero-build Model Context Protocol (MCP) gateway and 
 | Context window bloat | All upstream JSON schemas dumped into every turn | **Compact server summary + on-demand search** via 3 gateway meta-tools |
 | "Blind" search gateways | Models don't know which servers exist unless prompted | **Auto-injected server summary** in MCP `initialize.instructions` and meta-tool descriptions |
 | Security & governance | Upstream tools exposed all-or-nothing | **Deny-by-default allowlist**, Ajv schema validation, live playground, and activity log |
+| Skill distribution | Manually copy instructions and supporting files | Review changes, publish to selected profiles and roll back offline |
 | Cross-device access | Tied to one machine | **Local & Remote modes** — run on loopback or deploy via Docker behind Caddy / NPM |
 | Automation | Click through every client's settings by hand | **AI-native CLI** — agents deploy, configure, approve and back up Shelf from a shell |
 

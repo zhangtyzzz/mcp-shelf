@@ -1552,3 +1552,37 @@ dialog header small {
 .skill-row-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; }
 .skill-review { display: grid; gap: 12px; grid-template-columns: minmax(0, 1fr); }
 .skill-review button { justify-self: start; }
+
+.skill-stack .panel-head, .skill-meta, .skill-toolbar, .skill-toolbar label {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px;
+}
+.skill-toolbar { padding: 12px 18px; border-bottom: 1px solid var(--glass-border); }
+.skill-toolbar input[type=search] { flex: 1 1 210px; min-width: 0; }
+.skill-toolbar select { width: auto; max-width: 100%; }
+.skill-toolbar label { font-size: 13px; color: var(--ink-2); gap: 7px; cursor: pointer; }
+.skill-meta { gap: 6px 16px; }
+.skill-meta a { font-size: inherit; }
+.skill-diff {
+  display: grid; gap: 12px; grid-template-columns: minmax(0, 1fr);
+  padding: 16px; background: var(--glass); border-radius: 12px; border: 1px solid var(--glass-border);
+}
+.skill-diff .mono, .change-file { font-size: 12px; }
+.change-file summary { padding: 6px 0; }
+.change-label { display: inline-block; border-radius: 6px; padding: 2px 7px; margin-right: 8px; }
+.change-file .added { background: var(--ok-bg); color: var(--ok-ink); }
+.change-file .removed { background: var(--red-bg); color: var(--red); }
+.change-file .modified { background: var(--amber-bg); color: var(--amber); }
+.change-file .sub.mono { font-size: 11px; margin-top: 6px; }
+.change-code span { display: block; unicode-bidi: isolate; }
+.skill-stack article[hidden] { display: none; }
+@media (max-width: 610px) {
+  .skill-stack .inside, .skill-toolbar { padding-inline: 13px; }
+  .skill-diff { padding: 11px; }
+  .skill-stack .mini { padding-inline: 9px; min-height: 34px; }
+}
+.skill-stack article > .actions { justify-content: flex-end; }
+.skill-stack .hashes summary { font-size: 11px; color: var(--muted); }
+.skill-meta > * { min-width: 0; }
+@media (max-width:610px) {
+  .skill-stack article > .actions { justify-content: flex-start; }
+}

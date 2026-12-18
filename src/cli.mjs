@@ -1548,44 +1548,89 @@ export const COMMANDS = [
     }
   },
 
-  // ---- profiles --------------------------------------------------------------
-  ...['list', 'refresh', 'inspect', 'approve', 'revoke'].map(action => ({
+  // ---- skills ----------------------------------------------------------------
+  {
+    name: 'skill preview', group:'skills',
+    summary:'Review a public link, a device upload, an upstream update or a previous snapshot.',
+    examples:[BIN+' skill preview --link https://skills.sh/vercel-labs/skills/find-skills',
+      BIN+' skill preview --folder ./review', BIN+' skill preview <id> --target <previous-hash>'],
+    args:[{name:'id'}],
+    options:{
+      link:{type:'string',value:'URL',desc:'Public GitHub or skills.sh link.'},
+      folder:{type:'string',value:'DIR',desc:'Upload one local Skill directory and its supporting files for preview.'},
+      file:{type:'string',value:'FILE',desc:'Upload a standalone SKILL.md for preview.'},
+      target:{type:'string',value:'HASH',desc:'Review a previous version from skill list --json.'}
+    },
+    async run(ctx) {
+      const {link,folder,file,target} = ctx.values;
+      const [id] = ctx.positionals;
+      if ([link,folder,file,id].filter(Boolean).length !== 1 || (target && !id)) {
+        throw usageError('Specify one of --link, --folder, --file or a Skill ID. --target requires an ID.');
+      }
+      const files = folder || file ? await (await import('./skills.mjs')).deviceFiles(folder,file) : undefined;
+      const data = await ctx.client().api('POST','skills/preview',{link,files,id,target});
+      return {data,text:JSON.stringify(data,null,2)};
+    }
+  },
+  {
+    name:'skill schedule', group:'skills',
+    summary:'Enable or disable daily public source checks. Checks never apply updates.',
+    examples:[BIN+' skill schedule daily', BIN+' skill schedule off'],
+    args:[{name:'daily|off',required:true}],
+    async run(ctx) {
+      const [mode] = ctx.positionals;
+      if (!['daily','off'].includes(mode)) throw usageError('Choose daily or off.');
+      const data = await ctx.client().api('POST','skills/schedule',{enabled:mode==='daily'});
+      return {data,text:'Skill update checks: '+mode};
+    }
+  },
+  ...['list', 'refresh', 'inspect', 'approve', 'revoke','check','import','apply','remove'].map(action => ({
     name: 'skill ' + action,
     group: 'skills',
     examples: [BIN + ' skill ' + action + ({
-      list: '', refresh: ' --server docs', inspect: ' <id>', approve: ' <id> --manifest-version <hash>', revoke: ' <id>'
+      check: '', import: ' --manifest-version <hash>', apply:' <id> --manifest-version <hash> --expected <review-hash>',
+      remove:' <id> --yes', list: '', refresh: ' --server docs', inspect: ' <id>', approve: ' <id> --manifest-version <hash>', revoke: ' <id>'
     })[action]],
     summary: {
+      check: 'Check one or all linked Skills for updates without changing the served version.',
+      import: 'Save a preview as a new pending Skill.',
+      apply: 'Apply an exact preview to the reviewed profiles. An approved Skill remains approved.',
+      remove: 'Remove a pending snapshot and all its history.',
       list: 'List discovered Skills and their approval states.',
       refresh: 'Scan MCP_SHELF_SKILLS_ROOT or discover static Skills on an HTTP connection.',
       inspect: 'Review a Skill manifest, source and version before approval.',
       approve: 'Approve the exact manifest version returned by skill inspect.',
       revoke: 'Remove Skill approval and all profile assignments.'
     }[action],
-    args: ['inspect', 'approve', 'revoke'].includes(action) ? [{ name: 'id', required: true }] : [],
+    args: action === 'check' ? [{name:'id'}] : ['inspect', 'approve', 'revoke','apply','remove'].includes(action) ? [{ name: 'id', required: true }] : [],
     options: action === 'refresh' ? {
       server: { type: 'string', value: 'ID', desc: 'HTTP connection with the MCP Skills extension.' },
       uri: { type: 'string', value: 'URI', desc: 'Look up one skill:// entry on that connection.' }
-    } : action === 'approve' ? {
-      'manifest-version': { type: 'string', value: 'HASH', desc: 'Reviewed version from skill inspect.' }
-    } : {},
+    } : ['approve','apply','import'].includes(action) ? {
+      'manifest-version': { type: 'string', value: 'HASH', desc: 'Reviewed version from skill inspect or skill preview.' },
+      ...(action === 'apply' ? {expected:{type:'string',value:'HASH',desc:'update.expected from the reviewed preview.'}} : {})
+    } : action === 'remove' ? YES : {},
     async run(ctx) {
       const client = ctx.client();
       const id = ctx.positionals[0];
       if (id && !/^[a-z0-9-]{1,64}-[a-f0-9]{24}$/.test(id)) throw usageError('Use the ID from skill list.');
       const { server, uri, 'manifest-version': version } = ctx.values;
       if (uri && !server) throw usageError('--uri requires --server.');
-      if (action === 'approve' && !version) throw usageError('Supply --manifest-version from skill inspect.');
+      if (['approve','apply','import'].includes(action) && !version) throw usageError('Supply --manifest-version.');
+      if (action === 'apply' && !ctx.values.expected) throw usageError('Supply --expected from skill preview.');
+      if (action === 'remove') requireYes(ctx,'Remove the saved Skill and all its previous versions?');
       const route = id ? 'skills/' + id : 'skills';
-      const data = action === 'list' || action === 'inspect'
+      const data = action === 'remove' ? await client.api('DELETE',route)
+        : action === 'list' || action === 'inspect'
         ? await client.api('GET', route)
-        : await client.api('POST', route + '/' + action, { server, uri, version }, { timeoutMs: 60000 });
+        : await client.api('POST', route + '/' + action, { server, uri, version, expected:ctx.values.expected }, { timeoutMs: 60000 });
       return { data, text: data.skills ? lines(
-        table(data.skills, [['ID', x => x.id], ['SOURCE', x => x.server || 'local'], ['STATE', x => x.state]]),
+        table(data.skills, [['ID', x => x.id], ['SOURCE', x => x.server || (x.link ? 'GitHub' : x.imported ? 'device' : 'local')], ['STATE', x => x.state], ['UPDATE',x => x.check?.status || '-']]),
         data.rejected?.length ? 'Rejected: ' + data.rejected.join(', ') : ''
       ) : JSON.stringify(data, null, 2) };
     }
   })),
+  // ---- profiles --------------------------------------------------------------
   {
     name: 'profile list',
     group: 'profiles',

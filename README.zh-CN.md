@@ -6,9 +6,9 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-007aff.svg)](LICENSE)
 [![Zero Build](https://img.shields.io/badge/ui-zero--build%20vanilla%20ESM-5856d6)](#)
 
-**一次配置 MCP，多个 Agent 共用。**
+**集中管理 MCP 工具和技能，为每个 Agent 分配所需权限。**
 
-MCP Shelf 是一个轻量、零构建的 MCP 网关与可视化工作台，可在本机运行或远程自部署。Codex、Claude Code、Google Antigravity 等客户端各自只需注册一个 `mcp-shelf` 服务，即可共享上游配置，并按需获取工具的 JSON Schema。
+MCP Shelf 是一个轻量、零构建的 MCP 网关与可视化工作台，支持本地运行和远程自部署。为不同项目创建独立的接入地址，按视角分配工具和审核过的技能。客户端可以通过聚合模式按需发现工具，也可以通过直通模式直接看到单个上游的原始工具名。
 
 > [!TIP]
 > **AI Agent 请从这里开始。** 工作台里的每个操作都有对应的 `mcp-shelf` 命令，并支持 `--json` 输出：部署、添加连接、授权工具、配置权限视角、接入客户端、导出与导入。运行 `mcp-shelf help --json` 获取机器可读的命令清单，或直接跳到 [面向 AI Agent 的 CLI](#面向-ai-agent-的-cli)。
