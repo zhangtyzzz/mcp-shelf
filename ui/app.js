@@ -1599,15 +1599,20 @@ function skillRow(item) {
   const route = 'skills/' + item.id;
   const details = el('div', {class:'skill-review'});
   const close = () => details.replaceChildren();
+  const approve = version => btn(t('skills.approve'), e =>
+    run(e, () => request(route + '/approve','POST',{version}), t('skills.granted')),
+    'mini primary', 'approve-' + item.id);
   const review = asyncBtn(t('skills.inspect'), async () => {
     const {entry, version, markdown} = await request(route);
+    const files = entry.resources.map(r => decodeURIComponent(r.uri.split('/').slice(4).join('/')));
     details.replaceChildren(
-      ...(markdown ? [el('pre', {class:'snippet'}, markdown)] : []),
-      el('pre', {class:'snippet'}, JSON.stringify(entry, null, 2)),
       hint(t('skills.warning')),
-      actions(item.state === 'approved' ? null : btn(t('skills.approve'), e =>
-        run(e, () => request(route + '/approve','POST',{version}),t('skills.saved')), 'mini primary'),
-      btn(t('dialog.close'), close, 'mini')));
+      el('details', {}, el('summary', {}, t('skills.files', {count:files.length})),
+        el('pre', {class:'snippet'}, files.join('\n'))),
+      ...(markdown ? [el('details', {}, el('summary', {}, 'SKILL.md'), el('pre', {class:'snippet'}, markdown))] : []),
+      el('details', {}, el('summary', {}, t('skills.manifest')),
+        el('pre', {class:'snippet'}, JSON.stringify(entry, null, 2))),
+      actions(item.state === 'changed' ? approve(version) : null, btn(t('dialog.close'), close, 'mini')));
   }, 'mini', 'inspect-' + item.id);
 
   const remove = item.state === 'pending';
@@ -1631,7 +1636,7 @@ function skillRow(item) {
   },'mini') : null;
   const check = item.check;
   const available = check?.status === 'available';
-  const secondary = actions(available ? review : null, history, !remove || item.imported ? danger : null);
+  const secondary = actions(item.link ? skillCheckButton(item.id) : null, history, !remove || item.imported ? danger : null);
   secondary.hidden = true;
   const manage = btn(t('skills.manage'), () => {
     secondary.hidden = !secondary.hidden;
@@ -1642,8 +1647,9 @@ function skillRow(item) {
     el('div',{class:'skill-row-head'},
       actions(el('b',{},item.name), pill(t('skills.'+item.state),item.state === 'approved' ? 'ok' : 'warn'),
         check ? pill(t('skills.'+check.status), available ? 'warn' : check.status === 'failed' ? 'bad' : '') : null),
-      actions(available ? asyncBtn(t('skills.diff'), () => compare(), 'mini primary') : review,
-        item.link ? skillCheckButton(item.id) : null, secondary.childElementCount ? manage : null)),
+      actions(remove ? approve(item.version) : null,
+        available ? asyncBtn(t('skills.diff'), () => compare(), remove ? 'mini' : 'mini primary') : null,
+        review, secondary.childElementCount ? manage : null)),
     secondary,
     item.description ? el('p',{},item.description) : null,
     el('div',{class:'skill-meta sub'},
@@ -2106,6 +2112,11 @@ function openProfileEditor(pr, button) {
       )
     )
   );
+  const directServer = pf('directServer');
+  directServer.replaceChildren(el('option', {value:'', disabled:true}, t('profiles.one')),
+    ...state.servers.map(s => el('option', {value:s.id}, s.label + ' (' + s.id + ')')));
+  directServer.value = '';
+  directServer.disabled = true;
   const filter = $('#profile-connection-filter');
   filter.hidden = state.servers.length < 6;
   filter.onkeydown = e => { if (e.key === 'Enter') e.preventDefault(); };
@@ -2122,19 +2133,34 @@ function openProfileEditor(pr, button) {
   (pr ? pf('label') : pf('id')).focus();
 }
 
+function gatewaySelection() {
+  return [...profileForm.querySelectorAll('input[name="srv"]:checked')].map(x => x.value);
+}
+
 function updateProfileScope() {
   const direct = pf('toolMode').value === 'direct';
-  if (direct) pf('scope').value = 'selected';
-  pf('scope').disabled = direct;
-  $('#profile-server-fields').hidden = pf('scope').value !== 'selected';
+  const target = pf('directServer');
+  if (direct && target.disabled) {
+    const ids = pf('scope').value === 'all'
+      ? state.servers.filter(s => s.enabled).map(s => s.id) : gatewaySelection();
+    if (ids.length === 1) target.value = ids[0];
+    else if (!ids.includes(target.value)) target.value = '';
+  }
+  target.disabled = !direct;
+  target.parentElement.hidden = !direct;
+  pf('scope').parentElement.hidden = direct;
+  $('#profile-server-fields').hidden = direct || pf('scope').value !== 'selected';
   $('#direct-details').hidden = !direct;
-  const selected = new Set([...profileForm.querySelectorAll('input[name="srv"]:checked')].map(x => x.value));
-  const query = $('#profile-connection-filter').value.trim().toLowerCase();
+  profileForm.querySelector('[type=submit]').disabled = direct && !target.value;
+  const selected = new Set(direct ? [target.value] : gatewaySelection());
+  const filter = $('#profile-connection-filter');
+  filter.hidden = direct || state.servers.length < 6;
+  const query = filter.hidden ? '' : filter.value.trim().toLowerCase();
   const labels = $('#profile-servers').children;
   for (const [index, grant] of grantRows.entries()) {
     const filtered = !labels[index].textContent.toLowerCase().includes(query);
     labels[index].hidden = filtered;
-    grant.row.hidden = filtered || (pf('scope').value !== 'all' && !selected.has(grant.id));
+    grant.row.hidden = filtered || ((direct || pf('scope').value !== 'all') && !selected.has(grant.id));
     if (!grant.row.hidden) grant.update();
   }
   $('#profile-no-results').hidden = !query || [...labels].some(label => !label.hidden);
@@ -2147,7 +2173,7 @@ function updateProfileScope() {
     t('profiles.preview', { count: tools.length, bytes: tools.reduce((n, t) => n + t.bytes, 0),
       pending: server.tools.length - tools.length }),
     ...tools.map(t => t.name)
-  ].join(' · ') : t('profiles.one');
+  ].join(' · ') : '';
 }
 
 profileForm.addEventListener('change', updateProfileScope);
@@ -2158,7 +2184,8 @@ profileForm.addEventListener('submit', async (e) => {
   e.preventDefault();
   const errNode = $('#profile-error');
   errNode.textContent = '';
-  const servers = [...profileForm.querySelectorAll('input[name="srv"]:checked')].map((x) => x.value);
+  const direct = pf('toolMode').value === 'direct';
+  const servers = direct ? [pf('directServer').value] : gatewaySelection();
   const toolGrants = { ...editingProfile?.toolGrants };
   for (const grant of grantRows) {
     const names = grant.value();
@@ -2172,13 +2199,9 @@ profileForm.addEventListener('submit', async (e) => {
     description: pf('description').value,
     skillIds: [...profileForm.querySelectorAll('input[name="skill"]:checked')].map(x => x.value),
     toolMode: pf('toolMode').value,
-    scope: pf('scope').value,
+    scope: direct ? 'selected' : pf('scope').value,
     servers
   };
-  if (payload.toolMode === 'direct' && servers.length !== 1) {
-    errNode.textContent = t('profiles.one');
-    return;
-  }
   const submit = profileForm.querySelector('[type=submit]');
   submit.disabled = true;
   try {

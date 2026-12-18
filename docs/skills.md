@@ -10,7 +10,7 @@ In **Skills**, choose **From link** and paste a skills.sh detail URL such as `ht
 
 Use **From device** to select one Skill folder, including its references, or a standalone `SKILL.md`. Review files for sensitive content **before** uploading for preview. Keep the package under 16 MiB and 512 files. A reverse proxy may impose a smaller limit on the encoded request. Avoid hidden files, credentials and nested repositories. **Discover** still reads the server directory or an existing MCP connection.
 
-**Add to catalog** saves a copy of the preview. Previews expire after five minutes or when evicted from the four most recent entries. Review the manifest, approve the version and assign it to an access profile. Removal deletes the saved copy and its history. The original stays untouched. Shelf stores copies as private `oauth/_skill-*.json` files under its data directory. Back up the full data directory privately. Configuration exports exclude the files and grants. Restoring a configuration leaves saved copies pending review.
+**Add to catalog** saves a copy of the preview. Previews expire after five minutes or when evicted from the four most recent entries. Choose **Approve** on the catalog row for a version you trust, then assign it to an access profile. **Details** offers an optional file list, the saved instructions when available, and the JSON manifest. Removal deletes the saved copy and its history. The original stays untouched. Shelf stores copies as private `oauth/_skill-*.json` files under its data directory. Back up the full data directory privately. Configuration exports exclude the files and grants. Restoring a configuration leaves saved copies pending review.
 
 ## Review updates and roll back
 
@@ -26,7 +26,7 @@ For a safe trial, import a test folder, edit one reference, then preview the fol
 ## Publish from a directory
 
 1. Set `MCP_SHELF_SKILLS_ROOT` to a trusted read-only parent directory before starting the gateway. For example, `MCP_SHELF_SKILLS_ROOT=/srv/skills mcp-shelf serve` can discover `/srv/skills/review/SKILL.md`. For Docker, mount the directory read-only and set the variable to the container path. Local discovery is off by default.
-2. Open **Skills**, choose **Discover → Server directory** and click **Discover Skills**. Review the files at their source and compare the manifest before approving. Include only material intended for distribution. Clients may execute scripts. File hashes verify consistency without establishing trust.
+2. Open **Skills**, choose **Discover → Server directory** and click **Discover Skills**. Check the files at their source and choose **Approve** in the catalog. Include only material intended for distribution. Clients may execute scripts. File hashes verify consistency without establishing trust.
 3. In **Connect Agents**, create or edit a profile, select the Skill and save. A profile with zero connections can still serve local Skills. Tool approvals remain independent.
 4. Connect an extension-aware client using the profile URL and OAuth or its Bearer token. Verify that the client can list the Skill, retrieve its entry by URI and open a relative reference. The main URL exposes no Skills.
 
