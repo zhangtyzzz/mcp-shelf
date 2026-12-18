@@ -53,6 +53,7 @@ const routeKeys = {
   tools: 'nav.tools',
   logs: 'nav.logs',
   meta: 'nav.meta',
+  skills: 'nav.skills',
   clients: 'nav.clients'
 };
 
@@ -80,6 +81,7 @@ let viewNavigation = 0;
 let q = '';
 let filter = '';
 let allowOnly = false;
+let changesOnly = false;
 let logSourceFilter = '';
 let logAutoRefresh = false;
 let logPollTimer = null;
@@ -191,7 +193,7 @@ async function load(route = 'state') {
 
 function syncDiscovery() {
   clearTimeout(discoveryTimer);
-  const discoveryPending = state?.startupDiscoveryPending || state?.servers.some((s) => s.status === 'stale');
+  const discoveryPending = state?.startupDiscoveryPending;
   if (needsLogin || !discoveryPending || !['sources', 'tools'].includes(view)) return;
 
   const canRefresh = () =>
@@ -301,7 +303,7 @@ const asyncBtn = (label, fn, cls = '', key) =>
     key
   );
 
-const update = ({ tools, status, error, missingEnvKeys, oauthStatus, ...s }, more) =>
+const update = ({ tools, directPreview, gatewayPreview, status, error, missingEnvKeys, oauthStatus, ...s }, more) =>
   request('servers/' + s.id, 'PUT', { ...s, ...more });
 
 function skeletonFromSchema(schema) {
@@ -540,6 +542,38 @@ async function batchToggle(rows, allow) {
   }
 }
 
+async function showToolChanges(server, tool) {
+  const ref = { server: server.id, name: tool.name };
+  const diff = await request('tool-changes', 'POST', ref);
+  const value = v => v === undefined ? '—' : typeof v === 'string' && v ? v : JSON.stringify(v, null, 2);
+  const dialog = el('dialog', { class: 'tool-changes', 'aria-labelledby': 'change-title' },
+    el('header', {}, el('div', {}, el('small', {}, t('tools.changed')),
+      el('h2', { id: 'change-title', class: 'mono' }, tool.tool_id))),
+    el('div', { class: 'changes-body' },
+      hint(t('tools.accessKept')),
+      diff.incomplete ? hint(t('tools.noBaseline')) : null,
+      diff.fields.map(({ path, before, after }) => el('section', {},
+        el('strong', {}, t('tools.field.' + path[0])),
+        path.length > 1 ? el('code', {}, path.slice(1).join(' › ')) : null,
+        el('div', { class: 'change-pair' },
+          el('div', {}, el('span', { class: 'sub' }, t('tools.before')), el('pre', {}, value(before))),
+          el('div', {}, el('span', { class: 'sub' }, t('tools.after')), el('pre', {}, value(after)))))),
+      diff.truncated ? hint(t('tools.moreChanges')) : null,
+      !diff.fields.length ? el('section', {}, el('strong', {}, t('tools.after')),
+        el('pre', {}, value(diff.current))) : null),
+    el('footer', {},
+      btn(t('dialog.close'), () => dialog.close()),
+      btn(t('tools.markRead'), e => {
+        dialog.close();
+        pendingFocusKey = 'allow:' + tool.tool_id;
+        run(e, () => request('tool-changes', 'POST', { ...ref, readHash: diff.hash }), t('tools.read'));
+      }, 'primary', 'mark-read'))
+  );
+  dialog.addEventListener('close', () => dialog.remove(), { once: true });
+  document.body.append(dialog);
+  dialog.showModal();
+}
+
 function toolCard(s, tl) {
   const has = s.allowlist.includes(tl.name);
   const isOpen = expandedTools.has(tl.tool_id);
@@ -722,7 +756,8 @@ function toolCard(s, tl) {
   const icon = Array.isArray(tl.icons)
     ? tl.icons.find((i) => typeof i?.src === 'string' && i.src.startsWith('data:image/'))
     : undefined;
-  const allowed = has && s.enabled && !tl.schemaDrifted;
+  const allowed = has && s.enabled;
+  const badges = annotationBadges(tl.annotations);
 
   return el(
     'article',
@@ -732,30 +767,17 @@ function toolCard(s, tl) {
       { class: 'tool-top' },
       el(
         'div',
-        {},
-        el(
-          'div',
-          { class: 'tool-title' },
-          icon ? el('img', { class: 'tool-icon', src: icon.src, alt: '' }) : null,
-          el('h2', { class: 'mono' }, tl.tool_id),
-          tl.title ? el('span', { class: 'sub' }, tl.title) : null,
-          tl.schemaDrifted
-            ? el('span', { class: 'pill warn', title: t('tools.schemaDriftedTip') }, t('tools.schemaDrifted'))
-            : null,
-          ...annotationBadges(tl.annotations)
-        ),
-        el('p', {}, tl.description || t('tools.noDesc'))
+        { class: 'tool-title' },
+        icon ? el('img', { class: 'tool-icon', src: icon.src, alt: '' }) : null,
+        el('h2', { class: 'mono' }, tl.tool_id),
+        tl.title ? el('span', { class: 'sub' }, tl.title) : null,
+        badges.length ? actions(badges) : null,
+        tl.definitionChanged
+          ? asyncBtn(t('tools.changed'), () => showToolChanges(s, tl), 'mini change-link', 'changes:' + tl.tool_id)
+          : null
       ),
       actions(
-        pill(allowed ? t('tools.allowed') : t('tools.blocked'), allowed ? 'ok' : tl.schemaDrifted ? 'warn' : ''),
-        tl.schemaDrifted
-          ? btn(
-              t('tools.reapprove'),
-              (e) => run(e, () => update(s, { reapproveTool: tl.name }), t('toast.reapproved')),
-              'mini primary',
-              'reapprove:' + tl.tool_id
-            )
-          : null,
+        pill(allowed ? t('tools.allowed') : t('tools.blocked'), allowed ? 'ok' : ''),
         btn(
           has ? t('tools.revoke') : t('tools.allow'),
           (e) =>
@@ -774,6 +796,7 @@ function toolCard(s, tl) {
         )
       )
     ),
+    el('p', {}, tl.description || t('tools.noDesc')),
     detailsEl
   );
 }
@@ -781,7 +804,7 @@ function toolCard(s, tl) {
 function toolRows(body) {
   const needle = q.trim().normalize('NFKC').toLowerCase();
   const connections = state.servers.filter((s) => !filter || s.id === filter);
-  const rows = connections
+  const matches = connections
     .flatMap((s) => s.tools.map((tl) => ({ s, tl })))
     .filter(
       ({ s, tl }) =>
@@ -792,6 +815,31 @@ function toolRows(body) {
             .toLowerCase()
             .includes(needle))
     );
+
+  const changed = matches.filter(({ tl }) => tl.definitionChanged);
+  if (!changed.length) changesOnly = false;
+  const rows = changesOnly ? changed : matches;
+  const changeFilter = changed.length ? el('button', {
+    type: 'button', class: 'mini change-link', 'aria-pressed': String(changesOnly), 'data-key': 'changed-only',
+    on: { click: () => {
+      changesOnly = !changesOnly;
+      preserveFocus(body, () => toolRows(body));
+    } }
+  }, changesOnly ? t('tools.showAll') : t('tools.changedCount', { count: changed.length })) : null;
+
+  const scoped = Boolean(needle || filter || allowOnly);
+  const markAll = changed.length ? btn(
+    scoped ? t('tools.markMatching', { count: changed.length }) : t('tools.markAll'),
+    e => {
+      const items = changed.map(({ tl }) => ({ tool_id: tl.tool_id, hash: tl.schemaHash }));
+      pendingFocusKey = 'tools-filter';
+      run(e, () => request('tool-changes/mark-read', 'POST', { items }),
+        ({ read, skipped }) => t(skipped.length ? 'tools.someRead' : 'tools.allRead',
+          { count: read.length, skipped: skipped.length }));
+    },
+    'mini mark-all-read', 'mark-all-read'
+  ) : null;
+  if (markAll) markAll.title = t('tools.readScope', { count: changed.length });
 
   const missingApprovals = connections.filter((s) => s.enabled).reduce((count, s) => {
     const discovered = new Set(s.tools.map((tl) => tl.name));
@@ -840,7 +888,7 @@ function toolRows(body) {
 
   body.replaceChildren(
     panel(
-      t('tools.panel'),
+      [t('tools.panel'), changeFilter ? el('span', { class: 'change-actions' }, changeFilter, markAll) : null],
       headExtra,
       discoveryNote ? el('p', { class: 'inside sub', role: 'status' }, discoveryNote) : null,
       rows.length
@@ -964,7 +1012,7 @@ function logRow(item) {
         el(
           'div',
           { class: 'log-title' },
-          pill(item.source === 'playground' ? t('log.source.playground') : t('log.source.agent')),
+          pill(t('log.source.' + (['admin','playground'].includes(item.source) ? item.source : 'agent'))),
           el('strong', { class: 'mono' }, item.action),
           el('code', { class: 'sub' }, item.target)
         ),
@@ -1069,6 +1117,7 @@ function logsView() {
     },
     el('option', { value: '' }, t('logs.allSources')),
     el('option', { value: 'agent' }, t('logs.onlyAgent')),
+    el('option', { value: 'admin' }, t('log.source.admin')),
     el('option', { value: 'playground' }, t('logs.onlyPlayground'))
   );
   sourceSelect.value = logSourceFilter;
@@ -1121,25 +1170,12 @@ function logsView() {
     t('logs.recordDetails')
   );
 
-  const driftCheck = el(
-    'label',
-    { class: 'check' },
-    el('input', {
-      type: 'checkbox',
-      'data-key': 'setting-strictSchemaDrift',
-      checked: currentSettings.strictSchemaDrift !== false,
-      on: { change: (e) => saveSetting(e, { strictSchemaDrift: e.target.checked }) }
-    }),
-    t('logs.strictDrift')
-  );
-
   const settingsBar = el(
     'div',
     { class: 'settings-bar' },
     el('label', { class: 'settings-field' }, t('logs.maxEntries'), limitSelect),
     detailsCheck,
-    el('label', { class: 'settings-field' }, t('logs.idleLabel'), idleSelect),
-    driftCheck
+    el('label', { class: 'settings-field' }, t('logs.idleLabel'), idleSelect)
   );
 
   const autoCheck = el(
@@ -1331,54 +1367,48 @@ function clients() {
 
   const profilesList = state.profiles || [];
   const profileRows = profilesList.map((pr) => {
-    const scopeLabel = pr.scope === 'all'
-      ? t('profiles.allServers')
-      : pr.servers.join(', ') || t('profiles.noServers');
+    const ids = pr.scope === 'all' ? state.servers.filter(s => s.enabled).map(s => s.id) : pr.servers;
+    const grants = pr.toolGrants || {};
+    const scopeLabel = pr.scope === 'all' ? t('profiles.allServers')
+      : !ids.length ? t('profiles.noServers')
+      : ids.length === 1 ? ids[0] : t('profiles.connections', { count: ids.length });
+    const summary = [
+      scopeLabel,
+      Object.keys(grants).length ? t('profiles.rules', { count: Object.keys(grants).length }) : '',
+      pr.skillIds.length ? t('profiles.skills', { count: pr.skillIds.length }) : ''
+    ].filter(Boolean).join(' · ');
     const endpoint = remoteUrl + '/' + pr.id;
     const tokOut = el('div');
-    return el(
-      'article',
-      { class: 'row' },
-      el(
-        'div',
-        { class: 'row-main' },
-        el('span', { class: 'symbol' }, '◎'),
-        el(
-          'div',
-          {},
-          el('h3', {}, pr.label),
-          el('div', { class: 'sub mono' }, `${pr.id} · ${scopeLabel}`),
-          pr.description ? el('p', {}, pr.description) : null,
-          tokOut
-        )
-      ),
+    const showToken = (value) => {
+      const snippet = el('pre', { class: 'snippet' }, value);
+      const close = btn(t('dialog.close'), () => tokOut.replaceChildren(), 'mini');
+      tokOut.replaceChildren(snippet, close);
+      setTimeout(() => { snippet.remove(); close.remove(); }, 60000);
+    };
+    const more = btn('⋯', () => {
+      extra.hidden = !extra.hidden;
+      more.setAttribute('aria-expanded', String(!extra.hidden));
+    }, 'mini profile-more', 'profile-more:' + pr.id);
+    more.title = t('profiles.more', { name: pr.label });
+    more.setAttribute('aria-label', more.title);
+    more.setAttribute('aria-expanded', 'false');
+    const extra = el('div', { class: 'profile-extra', hidden: '', on: {
+      keydown: e => {
+        if (e.key === 'Escape') { more.click(); more.focus(); }
+      }
+    } },
       actions(
-        copyEndpoint(endpoint, 'profile-copy:' + pr.id),
-        asyncBtn(
-          t('profiles.copyToken'),
-          async () => {
-            const res = await request(`profiles/${pr.id}/token`, 'POST');
-            tokOut.replaceChildren(el('pre', { class: 'snippet' }, `${endpoint}\nAuthorization: Bearer ${res.token}`));
-            try {
-              await navigator.clipboard.writeText(res.token);
-            } catch {}
-            toast(t('toast.profileTokenCopied'));
-          },
-          'mini',
-          'profile-token:' + pr.id
-        ),
         asyncBtn(
           t('profiles.rotate'),
           async () => {
             if (!confirm(t('clients.confirmRotate'))) return;
             const res = await request(`profiles/${pr.id}/rotate`, 'POST');
-            tokOut.replaceChildren(el('pre', { class: 'snippet' }, res.token));
+            showToken(res.token);
             toast(t('toast.profileRotated'));
           },
           'mini',
           'profile-rotate:' + pr.id
         ),
-        btn(t('profiles.edit'), (e) => openProfileEditor(pr, e.currentTarget), 'mini', 'profile-edit:' + pr.id),
         btn(
           t('profiles.delete'),
           (e) => {
@@ -1391,18 +1421,311 @@ function clients() {
         )
       )
     );
+    return el(
+      'article', { class: 'row profile-row' },
+      el('div', { class: 'profile-info' },
+        el('div', { class: 'profile-heading' },
+          el('h3', {}, pr.label), pill(t('profiles.' + pr.toolMode)), el('span', { class: 'mono sub' }, '/' + pr.id)
+        ),
+        ids.length || pr.skillIds.length
+          ? el('details', { class: 'profile-scope' },
+              el('summary', {}, summary),
+              el('ul', {}, ids.map(id => {
+                const tools = grants[id];
+                return el('li', {}, el('strong', {}, id), ' · ',
+                  !Array.isArray(tools) ? t('profiles.inherit') : tools.join(', ') || t('profiles.none'));
+              })),
+              pr.skillIds.length ? el('div', {}, t('profiles.skills', { count: pr.skillIds.length }), ' · ', pr.skillIds.join(', ')) : null
+            )
+          : el('div', { class: 'sub' }, summary),
+        pr.description ? el('p', {}, pr.description) : null
+      ),
+      actions(
+        copyEndpoint(endpoint, 'profile-copy:' + pr.id),
+        asyncBtn(
+          t('profiles.copyToken'),
+          async () => {
+            const res = await request(`profiles/${pr.id}/token`, 'POST');
+            showToken(`${endpoint}\nAuthorization: Bearer ${res.token}`);
+            try {
+              await navigator.clipboard.writeText(res.token);
+              toast(t('toast.profileTokenCopied'));
+            } catch {
+              toast(t('toast.tokenShown'));
+            }
+          },
+          'mini',
+          'profile-token:' + pr.id
+        ),
+        btn(t('profiles.edit'), (e) => openProfileEditor(pr, e.currentTarget), 'mini', 'profile-edit:' + pr.id),
+        more
+      ),
+      extra,
+      tokOut
+    );
   });
 
   const profilesPanel = panel(
     t('profiles.title'),
     btn(t('profiles.add'), (e) => openProfileEditor(null, e.currentTarget), 'mini primary', 'profile-add'),
-    el('div', { class: 'inside' }, el('p', {}, t('profiles.sub'))),
+    el('p', { class: 'profile-intro sub' }, t('profiles.sub')),
     profileRows.length ? profileRows : el('div', { class: 'inside' }, el('p', { class: 'sub' }, t('profiles.empty')))
   );
 
   return [
     hero(t('clients.kicker'), t('clients.title'), t('clients.sub')),
     el('div', { class: 'stack' }, setupPanel, profilesPanel)
+  ];
+}
+
+function skillOrigin(item) {
+  return item.server || (item.link ? item.link.split('/').slice(3,5).join('/') : t(item.imported ? 'skills.upload' : 'skills.local'));
+}
+
+function skillImporter() {
+  const modes = ['link', 'upload', 'discover'];
+  const form = el('div', { class: 'skill-form' });
+  const preview = el('div', { class: 'skill-preview', 'aria-live': 'polite' });
+  let generation = 0;
+  const clear = () => { generation++; preview.replaceChildren(); };
+  const switches = modes.map(mode => btn(t('skills.' + mode), () => select(mode), 'mini', 'import-' + mode));
+
+  async function show(data, ticket) {
+    preview.replaceChildren(hint(t('skills.loading')));
+    try {
+      const result = await request('skills/preview', 'POST', data);
+      if (ticket !== generation) return;
+      if (result.choices) {
+        const choice = el('select', { 'aria-label': t('skills.choose') },
+          result.choices.map(x => el('option', { value: x.url }, x.label)));
+        preview.replaceChildren(hint(t('skills.choose')), el('div', {class:'skill-controls'}, choice,
+          asyncBtn(t('skills.preview'), () => show({ link: choice.value }, ++generation), 'primary')));
+        return;
+      }
+      if (result.update) {
+        preview.replaceChildren(skillChanges(result,clear));
+        return;
+      }
+      const { entry, version, link, markdown, truncated } = result;
+      const names = entry.resources.map(r => decodeURIComponent(r.uri.split('/').slice(4).join('/')));
+      preview.replaceChildren(
+        el('strong', {}, entry.frontmatter.name), hint(entry.frontmatter.description),
+        ...(link ? [el('a', { href: link, target:'_blank', rel:'noopener noreferrer' }, link)] : []),
+        el('details', {}, el('summary', {}, t('skills.files', { count: names.length })),
+          el('pre', {class:'snippet'}, names.join('\n'))),
+        el('pre', {class:'snippet'}, markdown + (truncated ? '\n…' : '')),
+        hint(t('skills.pendingHint')),
+        actions(btn(t('skills.save'), e => run(e, () => request('skills/import', 'POST', { version }), t('skills.added')), 'primary'),
+          btn(t('dialog.close'), clear)));
+    } catch (err) {
+      if (ticket === generation && !err.handled) preview.replaceChildren(el('p', {role:'alert'}, err.message));
+    }
+  }
+
+  function select(mode) {
+    clear();
+    switches.forEach((b,i) => b.setAttribute('aria-pressed', String(modes[i] === mode)));
+    if (mode === 'link') {
+      const link = el('input', { type:'url', 'aria-label':t('skills.link'), placeholder:'https://skills.sh/vercel-labs/skills/find-skills',
+        on: { input: clear } });
+      const submit = asyncBtn(t('skills.preview'), () => {
+        if (!link.value.trim()) { link.focus(); return; }
+        return show({link:link.value.trim()}, ++generation);
+      }, 'primary');
+      link.onkeydown = e => { if (e.key === 'Enter' && !e.isComposing) submit.click(); };
+      form.replaceChildren(hint(t('skills.linkHint')), el('div', {class:'skill-controls'}, link, submit));
+    } else if (mode === 'upload') {
+      const selected = el('div', {class:'skill-selected'});
+      function picker(folder) {
+        const input = el('input', { type:'file', hidden:'', ...(folder ? {webkitdirectory:''} : {accept:'.md'}) });
+        input.onchange = () => {
+          clear();
+          const files = Array.from(input.files);
+          input.value = '';
+          if (!files.length) return;
+          const paths = files.map(f => folder ? f.webkitRelativePath.split('/').slice(1).join('/') : f.name);
+          if (!paths.includes('SKILL.md') || files.length > 512 || files.reduce((n,f) => n+f.size, 0) > 16777216 ||
+              paths.some(p => p.split('/').some(s => s.startsWith('.') || /^(?:credentials|secrets?|id_rsa|id_ed25519|private[-_]key)(?:\.|$)|\.(?:pem|key|p12|pfx|jks|env)$/i.test(s)))) {
+            selected.replaceChildren(el('p', {role:'alert'}, t('skills.invalid')));
+            return;
+          }
+          selected.replaceChildren(el('pre', {class:'snippet'}, paths.join('\n')), hint(t('skills.uploadHint')),
+            asyncBtn(t('skills.send'), async () => {
+              const ticket = ++generation;
+              const payload = [];
+              for (const [i,file] of files.entries()) {
+                const bytes = new Uint8Array(await file.arrayBuffer());
+                let text = '';
+                for (let j=0; j<bytes.length; j+=16384) text += String.fromCharCode(...bytes.subarray(j,j+16384));
+                payload.push({path:paths[i],data:btoa(text)});
+              }
+              if (ticket === generation) await show({files:payload}, ticket);
+            }, 'primary'));
+        };
+        return [input, btn(t(folder ? 'skills.folder' : 'skills.file'), () => input.click())];
+      }
+      form.replaceChildren(hint(t('skills.fileHint')), actions(picker(true), picker(false)), selected);
+    } else {
+      const source = el('select', { 'aria-label': t('skills.source') },
+        el('option', { value: '' }, t('skills.local')),
+        state.servers.filter(s => s.transport === 'http' && s.enabled)
+          .map(s => el('option', { value: s.id }, s.label + ' (' + s.id + ')')));
+      const uri = el('input', { placeholder: 'skill://…/SKILL.md', 'aria-label': t('skills.uri'), hidden: '' });
+      const info = hint('');
+      const refresh = btn(t('skills.refresh'), e => run(e, () => request('skills/refresh', 'POST', {
+        server: source.value || undefined, uri: source.value && uri.value || undefined
+      }), out => out.rejected.length ? t('skills.rejected', { names: out.rejected.join(', ') }) : t('toast.refreshed')), 'primary');
+      source.onchange = () => {
+        uri.hidden = !source.value;
+        uri.value = '';
+        refresh.disabled = !source.value && !state.skillsRootConfigured;
+        info.textContent = t(source.value ? 'skills.remote' : refresh.disabled ? 'skills.setup' : 'skills.configured');
+      };
+      source.onchange();
+      form.replaceChildren(info, el('div', { class:'skill-controls' }, source, uri, refresh));
+    }
+  }
+  select('link');
+  return panel(t('skills.add'), null, el('div', {class:'inside skill-import'},
+    el('div', {class:'skill-switch', role:'group', 'aria-label':t('skills.source')}, switches), form, preview));
+}
+
+function skillChanges(result, close, rollback = false) {
+  const {version, update} = result;
+  const {files, current, profiles, approved, expected, id} = update;
+  if (!files.length) return actions(pill(t('skills.current'), 'ok'), btn(t('dialog.close'), close, 'mini'));
+  const fileRows = files.map((file, idx) => {
+    const kind = file.kind;
+    const hashes = [file.oldHash, file.newHash].filter(Boolean).join(' → ');
+    return el('details', {class:'change-file',open: idx === 0 && kind === 'text'},
+      el('summary', {}, el('span', {class:'change-label ' + file.status}, t('skills.' + file.status + (file.status === 'modified' ? '' : 'File'))),
+        el('code', {}, file.path), el('span', {class:'sub'}, ' · ' + file.before + ' → ' + file.after + ' B')),
+      kind === 'text' ? el('pre', {class:'snippet change-code',dir:'ltr'},
+        el('span', {class:'sub'}, '@@ ' + file.diff.start + ' @@'),
+        file.diff.lines.map(line => el('span', {class:line[0] === '+' ? 'added' : line[0] === '-' ? 'removed' : ''},
+          line.endsWith('\n') ? line.slice(0,-1) : line + ' ⏎∅')))
+        : hint(t('skills.' + kind)),
+      el('details', {class:'hashes'}, el('summary', {}, 'SHA-256'),
+        el('div', {class:'sub mono'}, hashes)));
+  });
+  const label = rollback ? (approved ? 'rollbackApproved' : 'rollback') : (approved ? 'publish' : 'replace');
+  return el('div', {class:'skill-diff'},
+    el('strong', {}, t(rollback ? 'skills.rollbackReview' : 'skills.diffTitle', {name:result.entry.frontmatter.name})),
+    el('div', {class:'mono'}, current.slice(0,12) + ' → ' + version.slice(0,12)),
+    hint(t('skills.files', {count:files.length}) + ' · ' + t('skills.profiles', {names:profiles.join(', ') || '—'})),
+    fileRows, hint(t(approved ? 'skills.liveHint' : 'skills.pendingHint')),
+    actions(btn(t('skills.' + label), e => run(e, () => request('skills/' + id + '/apply','POST',{version,expected}),
+      t('skills.switched')), 'primary'), btn(t('dialog.close'),close)));
+}
+
+function skillCheckButton(id) {
+  return btn(t(id ? 'skills.check' : 'skills.checkAll'), e => {
+    e.currentTarget.textContent = t('skills.checking');
+    return run(e, () => request(id ? 'skills/' + id + '/check' : 'skills/check','POST',{}),
+      ({results}) => t('skills.checked', {
+        count:results.length, updates:results.filter(r => r.status === 'available').length,
+        failed:results.filter(r => r.status === 'failed').length
+      }));
+  }, 'mini', 'check-' + (id || 'all'));
+}
+
+function skillRow(item) {
+  const route = 'skills/' + item.id;
+  const details = el('div', {class:'skill-review'});
+  const close = () => details.replaceChildren();
+  const approve = version => btn(t('skills.approve'), e =>
+    run(e, () => request(route + '/approve','POST',{version}), t('skills.granted')),
+    'mini primary', 'approve-' + item.id);
+  const review = asyncBtn(t('skills.inspect'), async () => {
+    const {entry, version, markdown} = await request(route);
+    const files = entry.resources.map(r => decodeURIComponent(r.uri.split('/').slice(4).join('/')));
+    details.replaceChildren(
+      hint(t('skills.warning')),
+      el('details', {}, el('summary', {}, t('skills.files', {count:files.length})),
+        el('pre', {class:'snippet'}, files.join('\n'))),
+      ...(markdown ? [el('details', {}, el('summary', {}, 'SKILL.md'), el('pre', {class:'snippet'}, markdown))] : []),
+      el('details', {}, el('summary', {}, t('skills.manifest')),
+        el('pre', {class:'snippet'}, JSON.stringify(entry, null, 2))),
+      actions(item.state === 'changed' ? approve(version) : null, btn(t('dialog.close'), close, 'mini')));
+  }, 'mini', 'inspect-' + item.id);
+
+  const remove = item.state === 'pending';
+  const danger = btn(t(remove ? 'skills.remove' : 'skills.revoke'), e => {
+    if (!confirm(t(remove ? 'skills.removeConfirm' : 'skills.confirm', {name:item.name}))) return;
+    run(e, () => remove ? request(route,'DELETE') : request(route + '/revoke','POST'),
+      t(remove ? 'skills.removed' : 'skills.saved'));
+  }, 'mini danger');
+  const compare = async target => {
+    details.replaceChildren(hint(t('skills.loading')));
+    try {
+      const result = await request('skills/preview','POST',{id:item.id,target});
+      details.replaceChildren(skillChanges(result,close,!!target));
+    } catch (e) { close(); throw e; }
+  };
+  const history = item.history?.length ? btn(t('skills.history'), () => {
+    details.replaceChildren(el('strong',{},t('skills.historyHint')),
+      ...item.history.map(version => actions(el('code', {}, version.slice(0,12)),
+        asyncBtn(t('skills.compare'), () => compare(version), 'mini'))),
+      btn(t('dialog.close'),close,'mini'));
+  },'mini') : null;
+  const check = item.check;
+  const available = check?.status === 'available';
+  const secondary = actions(item.link ? skillCheckButton(item.id) : null, history, !remove || item.imported ? danger : null);
+  secondary.hidden = true;
+  const manage = btn(t('skills.manage'), () => {
+    secondary.hidden = !secondary.hidden;
+    manage.setAttribute('aria-expanded',String(!secondary.hidden));
+  }, 'mini');
+  manage.setAttribute('aria-expanded','false');
+  return el('article', {class:'inside'},
+    el('div',{class:'skill-row-head'},
+      actions(el('b',{},item.name), pill(t('skills.'+item.state),item.state === 'approved' ? 'ok' : 'warn'),
+        check ? pill(t('skills.'+check.status), available ? 'warn' : check.status === 'failed' ? 'bad' : '') : null),
+      actions(remove ? approve(item.version) : null,
+        available ? asyncBtn(t('skills.diff'), () => compare(), remove ? 'mini' : 'mini primary') : null,
+        review, secondary.childElementCount ? manage : null)),
+    secondary,
+    item.description ? el('p',{},item.description) : null,
+    el('div',{class:'skill-meta sub'},
+      item.link ? el('a',{href:item.link, target:'_blank', rel:'noopener noreferrer'}, item.link.split('/').slice(3,5).join('/')) : el('span',{},skillOrigin(item)),
+      item.version ? el('code', {title:item.version},item.version.slice(0,12)) : null,
+      item.fileCount ? el('span',{},t('skills.files',{count:item.fileCount})) : null,
+      el('span',{},t('skills.profiles',{names:item.profiles.join(', ') || '—'})),
+      check ? el('span',{},t('skills.lastCheck',{time:new Date(check.at).toLocaleString(getLocale())})) : null),
+    check?.error ? el('p',{role:'alert'},check.error) : null,
+    details);
+}
+
+function skillsView() {
+  const linked = state.skills.filter(s => s.link);
+  const updates = linked.filter(s => s.check?.status === 'available').length;
+  const catalog = el('div');
+  const search = el('input', {type:'search',placeholder:t('skills.search'),'aria-label':t('skills.search')});
+  const filter = el('select', {'aria-label':t('skills.filter')},
+    ['all','available','pending','approved','failed'].map(k => el('option',{value:k}, t('skills.'+k))));
+  const rows = state.skills.map(skillRow);
+  const none = el('p', {class:'skill-empty',hidden:''}, t('skills.noMatches'));
+  function narrow() {
+    const needle = search.value.trim().toLowerCase();
+    rows.forEach((row,i) => {
+      const item = state.skills[i];
+      row.hidden = (!['all',item.state,item.check?.status].includes(filter.value) ||
+        ![item.name,item.link,item.server,item.description,...item.profiles].join(' ').toLowerCase().includes(needle));
+    });
+    none.hidden = rows.some(row => !row.hidden);
+  }
+  search.oninput = filter.onchange = narrow;
+  const schedule = el('input', {type:'checkbox',checked:state.skillAutoCheck});
+  schedule.onchange = e => run(e, () => request('skills/schedule','POST',{enabled:schedule.checked}),t('skills.scheduleSaved'));
+  const tools = el('div',{class:'skill-toolbar'},
+    search,filter,linked.length ? el('label',{},schedule,t('skills.daily')) : null);
+  catalog.append(...rows,none);
+  return [
+    hero(t('skills.kicker'),t('nav.skills'),t('skills.sub')),
+    el('div',{class:'stack skill-stack'},skillImporter(),
+      panel(t('skills.catalog') + ' · ' + rows.length,
+        actions(updates ? pill(t('skills.updates',{count:updates}),'warn') : null, linked.length ? skillCheckButton() : null),
+        rows.length ? [tools,catalog] : el('p',{class:'skill-empty'},t('skills.empty'))))
   ];
 }
 
@@ -1416,7 +1739,7 @@ function render() {
     if (b.dataset.view === view) b.setAttribute('aria-current', 'page');
     else b.removeAttribute('aria-current');
   }
-  const views = { sources, tools, logs: logsView, meta, clients };
+  const views = { sources, tools, logs: logsView, meta, clients, skills: skillsView };
   const content = $('#content');
   preserveFocus(content, () => content.replaceChildren(...views[view]()));
   content.removeAttribute('aria-busy');
@@ -1714,13 +2037,97 @@ const profileForm = $('#profile-form');
 const pf = (name) => profileForm.elements.namedItem(name);
 let editingProfile = null;
 
+// Draft rules stay independent of connection selection and never infer
+// inheritance from an empty list or a temporarily unavailable catalog.
+let grantRows = [];
+function connectionGrant(server, grants) {
+  const configured = Object.hasOwn(grants, server.id);
+  const selected = new Set(configured ? grants[server.id] : []);
+  let activeMode, available;
+  const label = t('profiles.policy', { server: server.id });
+  const policy = el('select', { 'aria-label': label },
+    ...['inherit', 'custom', 'none'].map(key => el('option', { value: key }, t('profiles.' + key))));
+  policy.value = !configured ? 'inherit' : selected.size ? 'custom' : 'none';
+  const mode = pill('');
+  const count = el('span', { class: 'sub' });
+  const summary = el('summary', {}, el('b', {}, server.label + ' (' + server.id + ')'), count, mode);
+  const message = el('div', { class: 'sub', 'aria-live': 'polite' });
+  const picker = el('div', { class: 'grant-picker' });
+  const row = el('details', { class: 'grant-row' }, summary,
+    el('div', { class: 'grant-body' }, policy, message, picker));
+  const allows = name => policy.value === 'inherit' || (policy.value === 'custom' && selected.has(name));
+  const names = () => [...new Set([...available, ...selected])].sort();
+  let ready = false;
+
+  function update() {
+    if (activeMode !== pf('toolMode').value) {
+      activeMode = pf('toolMode').value;
+      const tools = activeMode === 'direct' ? server.directPreview : server.gatewayPreview;
+      available = new Set((tools || server.directPreview).map(tool => tool.name));
+      picker.replaceChildren();
+      ready = false;
+    }
+    const choice = policy.value;
+    mode.textContent = t('profiles.' + choice);
+    mode.className = 'pill' + (choice === 'inherit' ? '' : ' warn');
+    count.textContent = t('profiles.count', {
+      allowed: [...available].filter(allows).length, total: available.size
+    });
+    const custom = choice === 'custom';
+    picker.hidden = !custom;
+    message.hidden = custom && selected.size > 0;
+    message.textContent = t(custom ? 'profiles.noSelection' : 'profiles.' + choice + 'Hint');
+    if (!custom || ready || !row.open) return;
+    ready = true;
+    const filter = el('input', { type: 'search', placeholder: t('profiles.filter'), 'aria-label': t('profiles.filter') });
+    filter.onkeydown = e => { if (e.key === 'Enter') e.preventDefault(); };
+    const list = el('div', { class: 'grant-list' });
+    const emptyRow = el('span', { class: 'sub' }, t('profiles.noMatch'));
+    const items = names().map(name => {
+      const box = el('input', { type: 'checkbox', value: name, checked: selected.has(name) });
+      box.onchange = () => {
+        if (box.checked) selected.add(name);
+        else selected.delete(name);
+      };
+      const item = el('label', { class: 'check' }, box, el('span', { class: 'mono' }, name),
+        available.has(name) ? null : pill(t('profiles.unavailable'), 'warn'));
+      return { name, box, item };
+    });
+    function match() {
+      const query = filter.value.trim().toLowerCase();
+      for (const { name, item } of items) item.hidden = !name.toLowerCase().includes(query);
+      emptyRow.hidden = items.some(({ item }) => !item.hidden);
+    }
+    filter.oninput = match;
+    list.append(...items.map(({ item }) => item), emptyRow);
+    function changeAll(checked) {
+      for (const { name, box, item } of items) {
+        if (item.hidden || (checked && !available.has(name))) continue;
+        box.checked = checked;
+        box.onchange();
+      }
+      updateProfileScope();
+    }
+    picker.append(filter, actions(
+      btn(t('profiles.allNow'), () => changeAll(true), 'mini'),
+      btn(t('profiles.clearTools'), () => changeAll(false), 'mini')
+    ), list);
+    match();
+  }
+  row.ontoggle = update;
+  return {
+    id: server.id, row, update, allows,
+    value: () => policy.value === 'inherit' ? undefined : policy.value === 'none' ? [] : [...selected].sort()
+  };
+}
+
 function openProfileEditor(pr, button) {
   editingProfile = pr;
   rememberOrigin(button);
   profileForm.reset();
   pf('id').readOnly = !!pr;
   pf('scope').value = pr?.scope || 'selected';
-  updateProfileScope();
+  pf('toolMode').value = pr?.toolMode || 'gateway';
   if (pr) {
     pf('id').value = pr.id;
     pf('label').value = pr.label || '';
@@ -1739,15 +2146,71 @@ function openProfileEditor(pr, button) {
       )
     )
   );
+  const filter = $('#profile-connection-filter');
+  filter.hidden = state.servers.length < 6;
+  filter.onkeydown = e => { if (e.key === 'Enter') e.preventDefault(); };
+  filter.oninput = updateProfileScope;
+  grantRows = state.servers.map(s => connectionGrant(s, pr?.toolGrants || {}));
+  $('#grant-rows').replaceChildren(...grantRows.map(g => g.row));
+  const options = state.skills.filter(x => x.state === 'approved' || pr?.skillIds.includes(x.id));
+  $('#profile-skills-section').hidden = !options.length;
+  $('#profile-skills').replaceChildren(...options.map(x => el('label', { class: 'check' },
+    el('input', { type: 'checkbox', name: 'skill', value: x.id, checked: pr?.skillIds.includes(x.id) || false }),
+    x.name + ' (' + (skillOrigin(x)) + ')')));
+  updateProfileScope();
   profileDialog.showModal();
   (pr ? pf('label') : pf('id')).focus();
 }
 
-function updateProfileScope() {
-  $('#profile-server-fields').hidden = pf('scope').value !== 'selected';
+// Keep configured order and any saved IDs missing from this catalog snapshot.
+function profileSelection(name, previous = []) {
+  const selected = new Set(previous);
+  for (const box of profileForm.querySelectorAll(`input[name="${name}"]`)) {
+    if (box.checked) selected.add(box.value);
+    else selected.delete(box.value);
+  }
+  return [...selected];
 }
 
-pf('scope').addEventListener('change', updateProfileScope);
+function updateProfileScope() {
+  const direct = pf('toolMode').value === 'direct';
+  const all = pf('scope').value === 'all';
+  $('#profile-server-fields').hidden = all;
+  $('#direct-details').hidden = !direct;
+  const selected = new Set(profileSelection('srv', editingProfile?.servers));
+  const filter = $('#profile-connection-filter');
+  filter.hidden = state.servers.length < 6;
+  const query = filter.hidden ? '' : filter.value.trim().toLowerCase();
+  const labels = $('#profile-servers').children;
+  for (const [index, grant] of grantRows.entries()) {
+    const filtered = !labels[index].textContent.toLowerCase().includes(query);
+    labels[index].hidden = filtered;
+    grant.row.hidden = filtered || (!all && !selected.has(grant.id));
+    if (!grant.row.hidden) grant.update();
+  }
+  $('#profile-no-results').hidden = !query || [...labels].some(label => !label.hidden);
+  $('#profile-grants').hidden = !grantRows.some(g => !g.row.hidden);
+  if (!direct) return;
+  const names = [];
+  let bytes = 0, total = 0;
+  for (const [index, grant] of grantRows.entries()) {
+    if (!all && !selected.has(grant.id)) continue;
+    const server = state.servers[index];
+    total += server.tools.length;
+    for (const tool of server.directPreview) {
+      if (!grant.allows(tool.name)) continue;
+      const name = all || selected.size > 1 ? tool.qualifiedName : tool.name;
+      names.push(name);
+      bytes += tool.bytes + name.length - tool.name.length;
+    }
+  }
+  $('#direct-preview').textContent = [
+    t('profiles.preview', { count: names.length, bytes, pending: total - names.length }),
+    ...names.sort()
+  ].join(' · ');
+}
+
+profileForm.addEventListener('change', updateProfileScope);
 $('#profile-x').onclick = $('#profile-cancel').onclick = () => profileDialog.close();
 profileDialog.addEventListener('close', () => returnFocus());
 
@@ -1755,11 +2218,20 @@ profileForm.addEventListener('submit', async (e) => {
   e.preventDefault();
   const errNode = $('#profile-error');
   errNode.textContent = '';
-  const servers = [...profileForm.querySelectorAll('input[name="srv"]:checked')].map((x) => x.value);
+  const servers = profileSelection('srv', editingProfile?.servers);
+  const toolGrants = { ...editingProfile?.toolGrants };
+  for (const grant of grantRows) {
+    const names = grant.value();
+    if (names === undefined) delete toolGrants[grant.id];
+    else toolGrants[grant.id] = names;
+  }
   const payload = {
+    toolGrants,
     id: pf('id').value,
     label: pf('label').value,
     description: pf('description').value,
+    skillIds: profileSelection('skill', editingProfile?.skillIds),
+    toolMode: pf('toolMode').value,
     scope: pf('scope').value,
     servers
   };
@@ -1767,6 +2239,8 @@ profileForm.addEventListener('submit', async (e) => {
   submit.disabled = true;
   try {
     if (editingProfile) {
+      const { scope, servers, toolMode, toolGrants = {}, skillIds = [] } = editingProfile;
+      payload.expectedAccess = { scope, servers, toolMode, toolGrants, skillIds };
       await request('profiles/' + editingProfile.id, 'PUT', payload);
     } else {
       await request('profiles', 'POST', payload);
@@ -1778,7 +2252,14 @@ profileForm.addEventListener('submit', async (e) => {
     toast(t('toast.profileSaved'));
   } catch (err) {
     if (err.handled) return;
-    if (profileDialog.open) errNode.textContent = err.message;
+    if (editingProfile && err.status === 409) {
+      errNode.replaceChildren(t('profiles.conflict'), asyncBtn(t('profiles.refresh'), async () => {
+        await load();
+        profileDialog.close();
+        render();
+      }, 'mini'));
+      errNode.scrollIntoView({ block: 'nearest' });
+    } else if (profileDialog.open) errNode.textContent = err.message;
     else toast(err.message, true);
   } finally {
     submit.disabled = false;
@@ -1846,11 +2327,15 @@ langSelect.addEventListener('change', async (e) => {
 async function switchView(nextView, pushHash = true) {
   if (!Object.hasOwn(routeKeys, nextView) || !state || needsLogin) return;
   const navigation = ++viewNavigation;
-  if (nextView === 'tools' && state.toolNamesOnly) {
+  // Read the last known state on navigation. Admin reads never probe upstreams.
+  const needsCatalog = nextView === 'tools' && state.toolNamesOnly;
+  const checkRecovery = ['sources', 'tools', 'clients'].includes(nextView) &&
+    state.servers.some(s => s.status === 'stale' || s.status === 'error');
+  if (needsCatalog || checkRecovery) {
     try {
-      const next = await request('state');
+      const next = await request(nextView !== 'tools' && state.toolNamesOnly ? summaryStateRoute : 'state');
       if (navigation !== viewNavigation || needsLogin) return;
-      if (state.toolNamesOnly) applyState(next);
+      applyState(next);
     } catch (err) {
       if (navigation === viewNavigation) failToast(err);
       return;

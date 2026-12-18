@@ -1,3 +1,5 @@
+import { currentProfile, profileAllows, profileAllowsTool, skillDecision, toolDecision } from './access.mjs';
+import { changed, definitionChanges, markChangesRead, trackDefinitions } from './tool_changes.mjs';
 import { createHash } from 'node:crypto';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -5,8 +7,8 @@ import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { SSEClientTransport } from '@modelcontextprotocol/sdk/client/sse.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { addAbortListener } from 'node:events';
-import { setTimeout as delay } from 'node:timers/promises';
 import {
+  ErrorCode, McpError,
   CallToolRequestSchema,
   CancelTaskRequestSchema,
   GetTaskPayloadRequestSchema,
@@ -135,7 +137,6 @@ async function connectSse(client, transport, options) {
   }
 }
 
-const allowed = (s, t) => s.allowlist.includes(t.name);
 const text = (v, n) => (typeof v === 'string' ? v.slice(0, n) : '');
 
 function sanitizeIcons(raw) {
@@ -189,13 +190,11 @@ function missingEnvKeysFor(s) {
 
 const hasPrivateCredentials = (s) => Boolean(s.privateEndpoint || s.privateBearerToken || s.privateHeaders);
 
-const profileAllows = (profile, sid) =>
-  !profile || profile.scope === 'all' || (profile.scope === 'selected' && profile.servers.includes(sid));
+const approvedNames = (s, profile) => s.allowlist.filter(name => profileAllowsTool(profile, s.id, name));
 
 const SENSITIVE_KEY = /token|secret|password|passwd|api[_-]?key|authorization|cookie|credential/i;
 const SEARCH_SCHEMA_BUDGET = 16_384;
 const BACKOFF_STEPS_MS = [30_000, 60_000, 120_000, 300_000];
-const STARTUP_RETRY_DELAYS_MS = [5_000, 15_000, 30_000];
 const hasCachedCatalog = (r) => r?.status === 'ready' || r?.status === 'stale';
 
 function redactValue(val, ctx, depth = 0) {
@@ -255,27 +254,33 @@ const shortHash = (str) => createHash('sha256').update(str).digest('hex').slice(
  * Fingerprint everything an agent relies on: arguments, results, model-facing text and hints.
  * Keys are sorted so upstream serialization order does not count as drift.
  */
-export const definitionHash = (t) =>
-  shortHash(
-    JSON.stringify(
-      canonical({
-        inputSchema: t.inputSchema,
-        outputSchema: rec(t.outputSchema) ? t.outputSchema : null,
-        title: typeof t.title === 'string' ? t.title : '',
-        description: typeof t.description === 'string' ? t.description : '',
-        annotations: rec(t.annotations) ? t.annotations : null
-      })
-    )
-  );
+const definitionOf = (t) => canonical({
+  inputSchema: t.inputSchema,
+  outputSchema: rec(t.outputSchema) ? t.outputSchema : null,
+  title: typeof t.title === 'string' ? t.title : '',
+  description: typeof t.description === 'string' ? t.description : '',
+  annotations: rec(t.annotations) ? t.annotations : null
+});
 // Locks written before 0.8.17 covered only the serialized inputSchema.
 const legacySchemaHash = (inputSchema) => shortHash(JSON.stringify(inputSchema));
+
+// Namespace by configured scope, independent of outages, grants and discovery order.
+// A dot cannot occur in an ID. Reserve it for ambiguous separators and long names.
+function qualifiedName(id, name) {
+  const full = id + '__' + name;
+  if (full.length <= 64 && !id.includes('__') && !id.endsWith('_')) return full;
+  const suffix = createHash('sha256').update(id + '/' + name).digest('hex').slice(0, 24);
+  return id.slice(0, 12).replaceAll('_', '-') + '.' + suffix + '__' + name.slice(0, 25);
+}
+
+const directName = (profile, id, name) =>
+  profile.scope === 'selected' && profile.servers.length === 1 ? name : qualifiedName(id, name);
 
 export class Catalog {
   constructor(cfg, oauthStore = null) {
     this.cfg = cfg;
     this.oauthStore = oauthStore;
     this.states = new Map();
-    this.startupDiscovery = new Map();
     this.calls = 0;
     this.logs = [];
     this.logSeq = 0;
@@ -285,23 +290,42 @@ export class Catalog {
     this.reaper.unref();
   }
 
-  isDrifted(s, t) {
-    if (!allowed(s, t)) return false;
-    const locked = s.approvedHashes?.[t.name];
-    return Boolean(locked && t.schemaHash && locked !== t.schemaHash);
+  isUsable(s, t, profile = null) {
+    return toolDecision(profile, s, t) === 'allowed';
   }
 
-  isUsable(s, t) {
-    if (!allowed(s, t)) return false;
-    if (this.cfg.get().settings?.strictSchemaDrift !== false && this.isDrifted(s, t)) {
-      return false;
-    }
-    return true;
+  accessReport(profile) {
+    const config = this.cfg.get();
+    const connections = config.servers.filter(s => profileAllows(profile, s.id)).map(s => {
+      const state = this.states.get(s.id);
+      const tools = new Map(state?.tools.map(t => [t.name, t]));
+      const names = new Set([...tools.keys(), ...s.allowlist, ...(Object.hasOwn(profile.toolGrants, s.id) ? profile.toolGrants[s.id] : [])]);
+      return {
+        id: s.id,
+        rule: Object.hasOwn(profile.toolGrants, s.id) ? (profile.toolGrants[s.id].length ? 'selected' : 'none') : 'inherit',
+        tools: [...names].sort().map(name => {
+          const decision = toolDecision(profile, s, tools.get(name) || { name });
+          const unavailable = !tools.has(name);
+          return { name, decision: decision === 'allowed' && unavailable ? 'unavailable' : decision };
+        })
+      };
+    });
+    const skills = profile.skillIds.map(id => ({ id, decision: skillDecision(config, profile, id) }));
+    return { id: profile.id, mode: profile.toolMode, connections, skills };
   }
 
-  currentHash(serverId, toolNameStr) {
-    const r = this.states.get(serverId);
-    return r?.tools?.find((x) => x.name === toolNameStr)?.schemaHash || null;
+  markRead(items) {
+    return markChangesRead(this.cfg, this.states, items);
+  }
+
+  changes(server, name, readHash) {
+    const tool = this.states.get(server.id)?.tools.find(t => t.name === name);
+    return definitionChanges(this.cfg, server, tool, readHash);
+  }
+
+  saveConnection(server) {
+    const tools = this.states.get(server.id)?.tools || [];
+    this.cfg.save(trackDefinitions(this.cfg, server, tools));
   }
 
   evictIdle() {
@@ -331,7 +355,79 @@ export class Catalog {
     return () => this.listeners.delete(fn);
   }
 
+  // Long-running operations must recheck the current profile after every await.
+  canCall(profile, id, name) {
+    const config = this.cfg.get();
+    const server = config.servers.find(s => s.id === id);
+    return toolDecision(currentProfile(config, profile), server, { name }) === 'allowed';
+  }
+
+  directVisible(server, state, profile = null) {
+    if (!server?.enabled || !hasCachedCatalog(state) || state.invalid) return [];
+    return state.tools.filter(t => toolDecision(profile, server, t) === 'allowed')
+      .sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
+  }
+
+  // Resolve against grants even on a cold start. executeTool loads the live
+  // schema and checks the current grant again before forwarding arguments.
+  directTarget(profile, name) {
+    const cfg = this.cfg.get();
+    if (currentProfile(cfg, profile) !== profile) return null;
+    let target = null;
+    for (const s of cfg.servers) {
+      if (!s.enabled || !profileAllows(profile, s.id)) continue;
+      for (const original of approvedNames(s, profile)) {
+        if (directName(profile, s.id, original) !== name) continue;
+        if (target) return null;
+        target = s.id + '/' + original;
+      }
+    }
+    return target;
+  }
+
+  directEntries(profile) {
+    const entries = [];
+    for (const server of this.cfg.get().servers) {
+      if (!profileAllows(profile, server.id)) continue;
+      for (const tool of this.directVisible(server, this.states.get(server.id), profile)) {
+        entries.push({ name: directName(profile, server.id, tool.name), id: server.id, tool });
+      }
+    }
+    return entries.sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
+  }
+
+  async directTools(profile, cursor) {
+    const sources = await this.scoped(null, profile);
+    const items = this.directEntries(profile);
+    if (!items.length && sources.some(([s, state]) => approvedNames(s, profile).length && !hasCachedCatalog(state))) {
+      throw new McpError(ErrorCode.InternalError, 'Upstream unavailable. Retry discovery.');
+    }
+    const version = this.directFingerprint(profile, items);
+    const offset = cursor === undefined ? 0 : Number(String(cursor).split('.')[1]);
+    if (cursor !== undefined && (!Number.isSafeInteger(offset) || offset < 1 ||
+        offset >= items.length || cursor !== version + '.' + offset)) {
+      throw new McpError(ErrorCode.InvalidParams, 'Invalid or stale tool cursor.');
+    }
+    const tools = [];
+    let bytes = 0;
+    for (let i = offset; i < items.length; i++) {
+      const { name, tool: { title, description, inputSchema, outputSchema, annotations } } = items[i];
+      const tool = { name, title, description, inputSchema, outputSchema, annotations };
+      const size = jsz(tool);
+      if (tools.length && bytes + size > 128_000) return { tools, nextCursor: version + '.' + i };
+      tools.push(tool);
+      bytes += size;
+    }
+    return { tools };
+  }
+
+  directFingerprint(profile, entries) {
+    const visible = entries.map(({ name, id, tool }) => [name, id, tool.schemaHash]);
+    return createHash('sha256').update(JSON.stringify(['direct', profile.id, visible])).digest('hex');
+  }
+
   fingerprint(profile = null) {
+    if (profile?.toolMode === 'direct') return this.directFingerprint(profile, this.directEntries(profile));
     const c = this.cfg.get();
     const summary = {
       descriptions: c.descriptions,
@@ -341,7 +437,7 @@ export class Catalog {
           id: s.id,
           label: s.label,
           description: s.description,
-          allowlist: [...s.allowlist].sort()
+          allowlist: approvedNames(s, profile).sort()
         }))
         .sort((a, b) => a.id.localeCompare(b.id, 'en'))
     };
@@ -367,7 +463,7 @@ export class Catalog {
   serverReminder(maxChars = 1400, profile = null) {
     const active = this.cfg
       .get()
-      .servers.filter((s) => s.enabled && s.allowlist.length > 0 && profileAllows(profile, s.id));
+      .servers.filter((s) => s.enabled && approvedNames(s, profile).length > 0);
     if (!active.length) return '';
 
     const heading = 'Connected MCP servers:';
@@ -375,7 +471,7 @@ export class Catalog {
     const overflow = (shown) =>
       shown < active.length ? `\n- (+${active.length - shown} more servers; call list_mcps)` : '';
     const details = preview.map((s) => {
-      const count = s.allowlist.length;
+      const count = approvedNames(s, profile).length;
       const word = count === 1 ? 'tool' : 'tools';
       const desc = cleanMsg(s.description || (s.label !== s.id ? s.label : ''), 120);
       const line = `- ${s.id} (${count} ${word})`;
@@ -435,23 +531,19 @@ export class Catalog {
   }
 
   invalidate(id) {
-    this.startupDiscovery.get(id)?.abort();
     const r = this.states.get(id);
     this.states.delete(id);
     if (r) {
       r.invalid = true;
-      clearTimeout(r.retryTimer);
       void safeClose(r.client);
     }
   }
 
   async close() {
     clearInterval(this.reaper);
-    for (const controller of this.startupDiscovery.values()) controller.abort();
     await Promise.all(
       [...this.states.values()].map((r) => {
         r.invalid = true;
-        clearTimeout(r.retryTimer);
         return safeClose(r.client);
       })
     );
@@ -459,32 +551,16 @@ export class Catalog {
   }
 
   get startupDiscoveryPending() {
-    return this.startupDiscovery.size > 0;
+    return [...this.states.values()].some(r => r.starting);
   }
 
   startApprovedDiscovery() {
-    const connections = this.cfg.get().servers.filter((s) => s.enabled && s.allowlist.length);
-    for (const connection of connections) {
-      const controller = new AbortController();
-      this.startupDiscovery.set(connection.id, controller);
-      void this.discoverAtStartup(connection, controller.signal)
-        .catch(() => {})
-        .finally(() => this.startupDiscovery.delete(connection.id));
+    for (const s of this.cfg.get().servers) {
+      if (s.enabled && s.allowlist.length) void this.refresh(s, false, { startup: true }).catch(() => {});
     }
   }
 
-  async discoverAtStartup(connection, signal) {
-    let result = await this.refresh(connection);
-    for (const wait of STARTUP_RETRY_DELAYS_MS) {
-      if (result.status !== 'error' || signal.aborted) return;
-      await delay(wait, undefined, { signal, ref: false });
-      const current = this.cfg.get().servers.find((s) => s.id === connection.id);
-      if (!current?.enabled || !current.allowlist.length || signal.aborted) return;
-      result = await this.refresh(current, true);
-    }
-  }
-
-  async refresh(s, force = false, requireClient = false) {
+  async refresh(s, force = false, { requireClient = false, startup = false } = {}) {
     let r = this.states.get(s.id);
     const canServeCache = !force && !requireClient && hasCachedCatalog(r);
     if (r?.pending) return canServeCache ? r : r.pending;
@@ -505,23 +581,17 @@ export class Catalog {
       this.states.set(s.id, r);
     }
     const state = r;
-    clearTimeout(state.retryTimer);
-    state.retryTimer = undefined;
+    state.starting = startup;
     state.lastUsed = now;
     state.pending = this.load(s, state).finally(() => {
+      state.starting = false;
       state.pending = null;
+      if (this.cfg.get().profiles.some(p => p.toolMode === 'direct' && profileAllows(p, s.id))) {
+        for (const listener of this.listeners) listener();
+      }
     });
     // Discovery can use the last complete catalog while a refresh is in flight.
     return canServeCache ? state : state.pending;
-  }
-
-  retryStaleCatalog(id, r, wait) {
-    if (r.invalid || r.status !== 'stale') return;
-    r.retryTimer = setTimeout(() => {
-      r.retryTimer = undefined;
-      const current = this.cfg.get().servers.find((s) => s.id === id);
-      if (current?.enabled && this.states.get(id) === r) void this.refresh(current, true);
-    }, wait).unref();
   }
 
   async refreshAll() {
@@ -626,9 +696,12 @@ export class Catalog {
           const dialect = String(t.inputSchema.$schema || '');
           const schema = { ...t.inputSchema };
           const engine = engines[dialect.includes('2020-12') ? 2 : dialect.includes('2019-09') ? 1 : 0];
-          const schemaHash = definitionHash(t);
+          const value = definitionOf(t);
+          const serialized = JSON.stringify(value);
+          const schemaHash = shortHash(serialized);
           tools.push({
             legacyHash: legacySchemaHash(t.inputSchema),
+            definition: Buffer.byteLength(serialized) <= 128_000 ? { hash: schemaHash, value } : null,
             name: t.name,
             title: text(t.title, 120) || undefined,
             icons: sanitizeIcons(t.icons),
@@ -647,47 +720,41 @@ export class Catalog {
         cursors.add(cursor);
       }
       if (r.invalid) throw new Error();
-      this.upgradeLegacyLocks(s.id, tools);
+      const config = this.cfg.get();
+      const server = config.servers.find(x => x.id === s.id);
+      if (server) {
+        try {
+          const tracked = trackDefinitions(this.cfg, server, tools);
+          if (tracked !== config) this.cfg.save(tracked);
+        } catch {
+          this.record({ source: 'system', action: 'snapshot', target: s.id, status: 'error',
+            detail: 'Could not save tool comparison data' });
+        }
+      }
       r.tools = tools;
       r.error = null;
       r.status = 'ready';
       r.hibernated = false;
       r.failures = 0;
       r.cooldownUntil = 0;
-      this.startupDiscovery.get(s.id)?.abort();
     } catch (err) {
       const c = r.client;
       r.client = null;
       r.status = hasCachedCatalog(r) ? 'stale' : 'error';
       r.hibernated = false;
-      r.failures = (r.failures || 0) + 1;
-      const retryDelay = BACKOFF_STEPS_MS[Math.min(r.failures - 1, BACKOFF_STEPS_MS.length - 1)];
-      r.cooldownUntil = Date.now() + retryDelay;
+      // A failed warm-up must not suppress the first real request. After
+      // that, backoff gates discovery only. No timer contacts an idle upstream.
+      if (!r.starting) {
+        const wait = BACKOFF_STEPS_MS[Math.min(r.failures, BACKOFF_STEPS_MS.length - 1)];
+        r.failures++;
+        r.cooldownUntil = Date.now() + wait;
+      }
       r.error = hasPrivateCredentials(s) ? error : diagnoseConnectError(err, error, stderrTail);
       await safeClose(c);
-      this.retryStaleCatalog(s.id, r, Math.max(0, r.cooldownUntil - Date.now()));
     } finally {
       r.at = Date.now();
     }
     return r;
-  }
-
-  /** Re-key pre-0.8.17 approvals whose inputSchema is unchanged to the full definition hash. */
-  upgradeLegacyLocks(id, tools) {
-    const c = this.cfg.get();
-    const current = c.servers.find((x) => x.id === id);
-    if (!current?.approvedHashes) return;
-    const hashes = Object.assign(Object.create(null), current.approvedHashes);
-    let changed = false;
-    for (const t of tools) {
-      const locked = hashes[t.name];
-      if (locked && locked !== t.schemaHash && locked === t.legacyHash) {
-        hashes[t.name] = t.schemaHash;
-        changed = true;
-      }
-    }
-    if (!changed) return;
-    this.cfg.save({ ...c, servers: c.servers.map((x) => (x.id === id ? { ...x, approvedHashes: hashes } : x)) });
   }
 
   view(s, t, detail = false) {
@@ -705,8 +772,7 @@ export class Catalog {
           ...row,
           inputSchema: t.inputSchema,
           outputSchema: t.outputSchema,
-          schemaHash: t.schemaHash,
-          schemaDrifted: this.isDrifted(s, t)
+          schemaHash: t.schemaHash
         }
       : row;
   }
@@ -726,7 +792,10 @@ export class Catalog {
         error: s.enabled ? r?.error || null : null,
         oauthStatus: s.authMode === 'oauth' ? this.oauthStore?.getStatus(s.id) || 'required' : null,
         missingEnvKeys: missingEnvKeysFor(s),
-        tools: r?.tools.map((t) => (toolNamesOnly ? { name: t.name } : this.view(s, t, true))) || []
+        gatewayPreview: (r?.tools || []).filter(t => this.isUsable(s, t)).map(({ name }) => ({ name })),
+        directPreview: this.directVisible(s, r).map(({ name, title, description, inputSchema, outputSchema, annotations }) =>
+          ({ name, qualifiedName: qualifiedName(s.id, name), bytes: jsz({ name, title, description, inputSchema, outputSchema, annotations }) })),
+        tools: r?.tools.map((t) => (toolNamesOnly ? { name: t.name } : { ...this.view(s, t, true), definitionChanged: changed(s, t) })) || []
       };
     });
   }
@@ -736,10 +805,13 @@ export class Catalog {
       this.cfg
         .get()
         .servers.filter(
-          (s) => s.enabled && s.allowlist.length && profileAllows(profile, s.id) && (!id || s.id === id)
+          (s) => s.enabled && (!id || s.id === id) && approvedNames(s, profile).length
         )
         .map((s) => this.refresh(s))
     );
+    if (profile && currentProfile(this.cfg.get(), profile) !== profile) {
+      throw new McpError(ErrorCode.InvalidRequest, 'Profile changed. Refresh discovery.');
+    }
     return this.cfg
       .get()
       .servers.filter((s) => s.enabled && profileAllows(profile, s.id) && (!id || s.id === id))
@@ -751,7 +823,7 @@ export class Catalog {
     const list = await this.scoped(server_id, profile);
     const out = {
       servers: list.slice(offset, offset + limit).map(([s, r]) => {
-        const tools = r?.tools.filter((t) => this.isUsable(s, t)) || [];
+        const tools = r?.tools.filter((t) => this.isUsable(s, t, profile)) || [];
         return {
           id: s.id,
           label: s.label,
@@ -794,7 +866,7 @@ export class Catalog {
     const rows = await this.scoped(id || server_id, profile);
     if (id) {
       const [s, r] = rows[0] || [];
-      const t = r?.tools.find((t) => this.isUsable(s, t) && s.id + '/' + t.name === tool_id);
+      const t = r?.tools.find((t) => this.isUsable(s, t, profile) && s.id + '/' + t.name === tool_id);
       const out = {
         matches: t ? [this.view(s, t, true)] : [],
         total: t ? 1 : 0,
@@ -834,7 +906,7 @@ export class Catalog {
     const ranked = [];
     for (const [s, r] of rows) {
       for (const t of r?.tools || []) {
-        if (!this.isUsable(s, t)) continue;
+        if (!this.isUsable(s, t, profile)) continue;
         const baseRow = this.view(s, t, false);
         const n = norm(baseRow.tool_id + ' ' + s.label + ' ' + (t.title || ''));
         const d = norm(baseRow.description + ' ' + s.description);
@@ -906,9 +978,8 @@ export class Catalog {
     const [id, n] = tool_id.split('/');
     const entry = () => this.cfg.get().servers.find((s) => s.id === id);
     const profileStillAllows = () => {
-      if (!profile) return true;
-      const current = this.cfg.get().profiles.find((pr) => pr.id === profile.id && pr.token === profile.token);
-      return current !== undefined && profileAllows(current, id);
+      const current = currentProfile(this.cfg.get(), profile);
+      return current !== undefined && profileAllowsTool(current, id, n);
     };
     const s = entry();
     const allowed = profileStillAllows();
@@ -938,21 +1009,15 @@ export class Catalog {
       });
       return answer('Gateway capacity reached.', true);
     }
-    const withDetails = () => !hasPrivateCredentials(s) && this.cfg.get().settings?.logDetails === true;
+    const withDetails = () => profile?.toolMode !== 'direct' && !hasPrivateCredentials(s) && this.cfg.get().settings?.logDetails === true;
     const args = withDetails() ? previewJson(a) : null;
     const argsFields = args ? { argsPreview: args.text, argsLossy: args.lossy } : {};
     this.calls++;
     try {
-      const r = await this.refresh(s, false, true);
+      const r = await this.refresh(s, false, { requireClient: true });
       const curr = entry();
-      if (
-        !curr?.enabled ||
-        !profileStillAllows() ||
-        (requireAllowlist && !curr.allowlist.includes(n)) ||
-        r.invalid ||
-        signal?.aborted ||
-        !r.client
-      ) {
+      const authorized = curr?.enabled && profileStillAllows() && (!requireAllowlist || curr.allowlist.includes(n));
+      if (!authorized || r.invalid || signal?.aborted || !r.client) {
         this.record({
           source,
           action: 'call_tool',
@@ -962,6 +1027,9 @@ export class Catalog {
           detail: r.error || 'Upstream unavailable or approval changed',
           ...argsFields
         });
+        if (authorized && !r.invalid && !signal?.aborted && !r.client) {
+          return answer('Upstream unavailable. No call was forwarded. The next call will try to reconnect.', true);
+        }
         return blocked();
       }
       const t = r.tools.find((x) => x.name === n);
@@ -977,20 +1045,17 @@ export class Catalog {
         });
         return blocked();
       }
-      if (requireAllowlist && this.cfg.get().settings?.strictSchemaDrift !== false && this.isDrifted(curr, t)) {
+      if (requireAllowlist && !this.canCall(profile, id, n)) {
         this.record({
           source,
           action: 'call_tool',
           target: tool_id,
           status: 'blocked',
           durationMs: Date.now() - start,
-          detail: 'Tool definition changed; re-approve in workbench',
+          detail: 'Access changed during discovery',
           ...argsFields
         });
-        return answer(
-          `Tool "${tool_id}" was blocked because its upstream definition (schema, description, or annotations) changed since approval. Re-approve it in MCP Shelf Tool Catalog.`,
-          true
-        );
+        return blocked();
       }
       let v;
       try {
@@ -1029,6 +1094,7 @@ export class Catalog {
         r.inflight--;
         r.lastUsed = Date.now();
       }
+      if (requireAllowlist && (r.invalid || !this.canCall(profile, id, n))) return blocked();
       if (jsz(result) > 512_000) {
         this.record({
           source,

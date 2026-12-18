@@ -43,7 +43,7 @@ export class TaskManager {
     };
   }
 
-  start({ toolId, profileId = null, ttl = DEFAULT_TTL_MS, run }) {
+  start({ toolId, profileId = null, ttl = DEFAULT_TTL_MS, visible, run }) {
     this.prune();
     let working = 0;
     for (const rec of this.tasks.values()) {
@@ -63,6 +63,7 @@ export class TaskManager {
     const rec = {
       taskId,
       toolId,
+      visible,
       profileId,
       status: 'working',
       statusMessage: `Running ${toolId}`,
@@ -103,19 +104,24 @@ export class TaskManager {
     return this.toProtocol(rec);
   }
 
-  get(taskId, profileId = null) {
+  accessible(rec, profileId) {
+    return rec && rec.profileId === profileId && (!rec.visible || rec.visible());
+  }
+
+  lookup(taskId, profileId, admin = false) {
     const rec = this.tasks.get(taskId);
-    if (!rec || (profileId && rec.profileId !== profileId)) {
-      throw new McpError(ErrorCode.InvalidParams, `Unknown task: ${taskId}`);
+    if (!rec || (!admin && !this.accessible(rec, profileId))) {
+      throw new McpError(ErrorCode.InvalidParams, 'Unknown task: ' + taskId);
     }
-    return this.toProtocol(rec);
+    return rec;
+  }
+
+  get(taskId, profileId = null) {
+    return this.toProtocol(this.lookup(taskId, profileId));
   }
 
   async result(taskId, profileId = null, signal) {
-    const rec = this.tasks.get(taskId);
-    if (!rec || (profileId && rec.profileId !== profileId)) {
-      throw new McpError(ErrorCode.InvalidParams, `Unknown task: ${taskId}`);
-    }
+    const rec = this.lookup(taskId, profileId);
     if (rec.status === 'working') {
       let onAbort;
       try {
@@ -131,23 +137,21 @@ export class TaskManager {
         signal?.removeEventListener('abort', onAbort);
       }
     }
+    this.lookup(taskId, profileId);
     return rec.result || { content: [{ type: 'text', text: rec.statusMessage || rec.status }], isError: rec.status !== 'completed' };
   }
 
   list(profileId = null) {
     const items = [];
     for (const rec of this.tasks.values()) {
-      if (profileId && rec.profileId !== profileId) continue;
+      if (!this.accessible(rec, profileId)) continue;
       items.push(this.toProtocol(rec));
     }
     return { tasks: items };
   }
 
-  cancel(taskId, profileId = null) {
-    const rec = this.tasks.get(taskId);
-    if (!rec || (profileId && rec.profileId !== profileId)) {
-      throw new McpError(ErrorCode.InvalidParams, `Unknown task: ${taskId}`);
-    }
+  cancel(taskId, profileId = null, admin = false) {
+    const rec = this.lookup(taskId, profileId, admin);
     if (rec.status === 'working') {
       rec.status = 'cancelled';
       rec.statusMessage = 'Cancelled by client';

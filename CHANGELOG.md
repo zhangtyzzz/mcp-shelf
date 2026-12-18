@@ -2,6 +2,73 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.10.0] - 2026-12-18
+
+### Highlights
+
+- Choose Gateway for progressive discovery or Direct to expose permitted tools across multiple connections. Switching modes preserves tool rules, Skills, URLs and credentials. [Profile guide](docs/access.md)
+- Set per-connection rules for each profile. Inherit global approvals, select individual tools or allow none. Inspect effective access from the CLI and detect conflicting edits.
+- Import Skills from skills.sh, GitHub, a device, a server directory or an upstream MCP connection. Review changes, publish a version, roll back snapshots and distribute Skills independently of tool permissions. [Skills guide](docs/skills.md)
+- Keep the last complete directory during outages. After one startup read, failed catalogs recover on demand. Calls are never automatically replayed.
+- Compare tool definitions and mark changes read individually or in bulk. The workbench and CLI share the same approvals.
+
+### Before upgrading from 0.9.x
+
+- **Review trusted tools.** An approved name on the same connection stays authorized when its definition changes. This can restore access to previously blocked tools. New names still require approval. Changing the endpoint, command or authentication resets approvals.
+- **Back up the private data directory.** The first start migrates configuration to v3 and keeps a private copy of the old configuration. Older binaries cannot load v3. Use a compatible data snapshot to downgrade.
+- Export a new backup after upgrading. Restore accepts backup format v2 only and clears Skill approvals and assignments. Keep Skill sources available for reapproval.
+
+## [0.10.0-alpha.9] - 2026-12-18
+
+- Switch between Gateway and Direct while keeping connection scope, tool grants and Skills. Direct supports multiple connections and All with stable namespaced tools. A single selection keeps original names.
+- Before downgrading to alpha.8, switch Direct profiles with anything other than one selected connection back to Gateway.
+
+## [0.10.0-alpha.8] - 2026-12-18
+
+- Mark all matching tool changes as read in one action in Tool Catalog or with `tool mark-read --all`. Preserve grants and leave newer changes unread.
+
+## [0.10.0-alpha.7] - 2026-12-18
+
+- Keep Gateway and Direct access for approved names across definition changes. This also restores previously blocked tools on upgrade. Check upstreams you trust and revoke individual tools as needed.
+- Filter changed tools, compare fields, and mark notices as read in the catalog or CLI. Remove the strict setting and reapproval command. Older hash-only approvals cannot show historical values.
+- Keep the search icon out of the approved-only checkbox.
+
+## [0.10.0-alpha.6] - 2026-12-18
+
+- Align tool access badges and buttons across the catalog. Long descriptions use the full row, and narrow screens keep the access controls together below the title.
+
+## [0.10.0-alpha.5] - 2026-12-18
+
+- Approve a pending Skill from its catalog row. Keep files, saved instructions and the technical manifest under Details. The server still checks the exact version.
+- Pick a single connection when switching to Direct. Preserve gateway selections while editing, reuse a single selection and prevent saving an incomplete profile.
+
+## [0.10.0-alpha.4] - 2026-12-18
+
+- Check public GitHub Skill folders on demand or daily. Batch checks by source and keep the approved version available during upstream outages.
+- Review file changes and affected profiles before switching snapshots. Retain the previous three versions for offline rollback and keep profile grants intact.
+- Search and filter the Skill catalog, review device reimports, inspect activity and manage versions with the CLI. See the [Skills guide](docs/skills.md).
+
+## [0.10.0-alpha.3] - 2026-12-18
+
+- Preview a skills.sh or public GitHub link, a local Skill folder or SKILL.md in the workbench. Save a private snapshot for separate approval and profile assignment.
+- Separate import controls from the catalog on desktop and mobile. Distinguish files on your device from discovery on the Shelf server.
+
+## [0.10.0-alpha.2] - 2026-12-18
+
+- Summarize profile permissions and expand connection rules on demand. Keep common controls aligned and separate rotation and deletion. Hide revealed profile tokens after one minute.
+
+## [0.10.0-alpha.1] - 2026-12-18
+
+- Choose tool permissions per connection and access profile. Inherit global approvals, select specific tools or disable all tools. Inspect the current decision with `mcp-shelf profile access <id>`.
+- Use a direct profile to expose one upstream’s approved tools under their original names. Gateway profiles retain the three discovery and invocation tools.
+- Serve reviewed static Skills from a read-only directory or another HTTP connection. Assign each Skill to profiles independently of tool access. Modern HTTP clients can discover and read Skills using MCP 2026-07-28.
+- Check profile access again before returning task results. Reject conflicting profile edits from the workbench and CLI.
+- Add bilingual guides for Exa, Parallel, profile access and Skill distribution. Test the packaged CLI with production dependencies and update the locked cross-spawn dependency.
+
+### Upgrade notes
+
+The gateway migrates existing configuration to v3 and saves a private snapshot. Older binaries cannot load v3. Download a new backup after upgrading. Restore accepts backup v2 only and clears Skill approvals and assignments. Keep the source directories available for independent review and reapproval.
+
 ## [0.9.3] - 2026-12-02
 
 - Configure custom headers for Streamable HTTP connections in the workbench, through JSON import, or through the CLI. Shelf encrypts the values, keeps them hidden on edit, and requires them again if the endpoint changes.

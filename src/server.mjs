@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { createHash, createHmac, scrypt, scryptSync } from 'node:crypto';
-import { promisify } from 'node:util';
+import { isDeepStrictEqual, promisify } from 'node:util';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 
 const scryptAsync = promisify(scrypt);
@@ -38,11 +38,14 @@ import {
   same,
   signature,
   token,
-  toolId
+  toolId, toolName
 } from './config.mjs';
 import { answer, Catalog, checks, createMcp, meta, safeClose } from './catalog.mjs';
 import { OAuthStore } from './oauth.mjs';
 import { ShelfOAuthServer } from './oauth_server.mjs';
+import { accessRules, validateToolGrants } from './access.mjs';
+import { Skills } from './skills.mjs';
+import { modernRequest, serveModern } from './modern.mjs';
 import { TaskManager } from './tasks.mjs';
 
 const MAX_MCP_EVENT_STREAMS = 128;
@@ -296,6 +299,7 @@ function createAuth(adminPassword, { trustProxy = false, dir = null } = {}) {
 
 export async function launch({
   dir = dirFromEnv(),
+  skillsRoot = process.env.MCP_SHELF_SKILLS_ROOT,
   port = portFromEnv(),
   demo = false,
   mode = modeFromEnv(),
@@ -316,7 +320,13 @@ export async function launch({
   const oauthStore = new OAuthStore(dir, () =>
     (publicUrl || `http://127.0.0.1:${server.address().port}`) + '/api/oauth/callback'
   );
+  const skills = new Skills(cfg, oauthStore, skillsRoot);
+  await skills.init();
   const cat = new Catalog(cfg, oauthStore);
+  const recordSkill = (action, id, start, version) => cat.record({
+    source:'admin', action:'skills/'+action, target:id, status:'ok',
+    durationMs:Date.now()-start, detail:version?.slice(0,12)
+  });
   const tasks = new TaskManager();
   const csrf = token();
   const startedAt = Date.now();
@@ -403,21 +413,46 @@ export async function launch({
     write(': connected\n\n');
   };
 
+  const profileTools = (profile, cursor) => profile?.toolMode === 'direct'
+    ? cat.directTools(profile, cursor)
+    : { tools: cat.metaTools(cfg.get().descriptions, profile) };
+
+  const resolveCall = (profile, name, args) => {
+    if (profile?.toolMode === 'direct') {
+      if (!toolName.test(name)) throw new McpError(ErrorCode.InvalidParams, 'Invalid tool name.');
+      return { tool_id: cat.directTarget(profile, name), arguments: args };
+    }
+    if (!checks.get(name)?.(args)) {
+      throw new McpError(ErrorCode.InvalidParams, 'Unknown meta-tool or invalid arguments.');
+    }
+    return name === 'call_tool' ? args : null;
+  };
+
+  const callModern = async (profile, { name, arguments: args = {} }, extra) => {
+    const a = resolveCall(profile, name, args);
+    if (a) return a.tool_id ? cat.call(a, extra, profile) : answer('Tool unavailable or not allowed.', true);
+    return answer(await (name === 'list_mcps' ? cat.list(args, profile) : cat.search(args, profile)));
+  };
+
   const buildMcpServer = (activeProfile) => {
     const profileId = activeProfile?.id || null;
     return createMcp(
-      () => ({ tools: cat.metaTools(cfg.get().descriptions, activeProfile) }),
+      (r) => profileTools(activeProfile, r.params?.cursor),
       async (params, extra) => {
-        const { name, arguments: a = {}, task: taskParams } = params;
-        const validate = checks.get(name);
-        if (!validate?.(a)) {
-          throw new McpError(ErrorCode.InvalidParams, 'Unknown meta-tool or invalid arguments.');
+        const { name, arguments: args = {}, task: taskParams } = params;
+        const a = resolveCall(activeProfile, name, args);
+        if (!a) return answer(await (name === 'list_mcps' ? cat.list(args, activeProfile) : cat.search(args, activeProfile)));
+        if (!a.tool_id) {
+          if (taskParams) throw new McpError(ErrorCode.InvalidParams, 'Tool unavailable or not allowed.');
+          return answer('Tool unavailable or not allowed.', true);
         }
-        if (name === 'list_mcps') return answer(await cat.list(a, activeProfile));
-        if (name === 'search_tool') return answer(await cat.search(a, activeProfile));
         if (taskParams && typeof taskParams === 'object') {
+          const [serverId, tool] = a.tool_id.split('/');
+          const visible = () => cat.canCall(activeProfile, serverId, tool);
+          if (!visible()) throw new McpError(ErrorCode.InvalidParams, 'Tool unavailable or not allowed.');
           const created = tasks.start({
             toolId: a.tool_id,
+            visible,
             profileId,
             ttl: taskParams.ttl,
             run: (signal) => cat.call(a, { signal }, activeProfile, 300_000)
@@ -427,7 +462,7 @@ export async function launch({
         return cat.call(a, extra, activeProfile);
       },
       {
-        instructions: cat.metaInstructions(activeProfile),
+        instructions: activeProfile?.toolMode === 'direct' ? undefined : cat.metaInstructions(activeProfile),
         listChanged: true,
         taskHandlers: {
           get: (id) => tasks.get(id, profileId),
@@ -636,6 +671,15 @@ export async function launch({
           return json(405, { error: 'Use Streamable HTTP GET or POST.' });
         }
         const request = await readBody(req);
+        if (modernRequest(req.headers, request)) {
+          const controller = new AbortController();
+          res.once('close', () => controller.abort());
+          return await serveModern({
+            headers: req.headers, request, json, profile: access.profile, signal: controller.signal,
+            skills, tools: profileTools, call: callModern, record: event => cat.record(event),
+            instructions: access.profile?.toolMode === 'direct' ? undefined : cat.metaInstructions(access.profile)
+          });
+        }
         const mcp = buildMcpServer(access.profile);
         const tr = new StreamableHTTPServerTransport({
           sessionIdGenerator: undefined,
@@ -736,6 +780,9 @@ export async function launch({
           ...(toolNamesOnly ? { toolNamesOnly: true } : {}),
           servers: cat.snapshot({ toolNamesOnly }),
           profiles: (cfg.get().profiles || []).map(({ token: _tok, ...rest }) => rest),
+          skills: skills.summary(),
+          skillAutoCheck: cfg.get().skillAutoCheck !== false,
+          skillsRootConfigured: Boolean(skills.root),
           templates: BUILTIN_TEMPLATES,
           version: APP_VERSION,
           defaults,
@@ -755,9 +802,60 @@ export async function launch({
       const taskCancelMatch = /^\/api\/tasks\/(task_[0-9a-f]{20})\/cancel$/.exec(route);
       if (taskCancelMatch && method === 'POST') {
         try {
-          return json(200, { task: tasks.cancel(taskCancelMatch[1]) });
+          return json(200, { task: tasks.cancel(taskCancelMatch[1], null, true) });
         } catch (err) {
           throw fail(err.message, 404);
+        }
+      }
+
+      if (route === '/api/skills' && method === 'GET') return json(200, { skills: skills.summary() });
+      if (route === '/api/skills/refresh' && method === 'POST') {
+        const input = await readBody(req);
+        if (!rec(input)) throw fail('Invalid source.');
+        return json(200, await skills.refresh(input));
+      }
+      if (method === 'POST' && route === '/api/skills/preview') {
+        return json(200, await skills.preview(await readBody(req, 26 * 1024 * 1024)));
+      }
+      if (method === 'POST' && route === '/api/skills/import') {
+        const start = Date.now();
+        const {version} = (await readBody(req)) || {};
+        const saved = skills.saveSnapshot(version);
+        recordSkill('import',saved.id,start,version);
+        return json(201,saved);
+      }
+      if (route === '/api/skills/check' && method === 'POST') return json(200, await skills.checks.check());
+      if (route === '/api/skills/schedule' && method === 'POST') {
+        const enabled = (await readBody(req))?.enabled;
+        if (typeof enabled !== 'boolean') throw fail('Specify whether daily checks are enabled.');
+        cfg.save({...cfg.get(), skillAutoCheck:enabled});
+        return json(200,{enabled});
+      }
+      const skillRoute = /^\/api\/skills\/([a-z0-9-]{1,89})(?:\/(approve|revoke|check|apply))?$/.exec(route);
+      if (skillRoute) {
+        const [, id, action] = skillRoute;
+        const start = Date.now();
+        if (!action && method === 'DELETE') {
+          skills.removeSnapshot(id);
+          recordSkill('remove',id,start);
+          return json(200, {ok:true});
+        }
+        if (!action && method === 'GET') {
+          const { entry, version, origin, source, files } = await skills.inspect(id, 'SKILL.md');
+          const markdown = source.snapshotKey ? files.find(f => f.path === 'SKILL.md').bytes.toString('utf8') : undefined;
+          return json(200, { id, entry, version, server: origin, markdown });
+        }
+        if (action && method === 'POST') {
+          if (action === 'check') return json(200, await skills.checks.check(id));
+          if (action === 'apply') {
+            const saved = await skills.apply(id, (await readBody(req)) || {});
+            recordSkill(saved.rollback ? 'rollback' : 'update',id,start,saved.version);
+            return json(200,saved);
+          }
+          if (action === 'approve') await skills.approve(id, (await readBody(req))?.version);
+          else skills.revoke(id);
+          recordSkill(action,id,start,cfg.get().skillApprovals[id]?.version);
+          return json(200, { ok: true });
         }
       }
 
@@ -766,6 +864,8 @@ export async function launch({
         const data = await readBody(req);
         if (!rec(data)) throw fail('Invalid profile payload.');
         const next = parseProfile({ ...data, scope: data.scope === undefined ? 'selected' : data.scope });
+        validateToolGrants(next, cfg.get().servers);
+        skills.validateAssignment(next);
         const now = cfg.get();
         if ((now.profiles || []).length >= 30) throw fail('Maximum 30 access profiles allowed.');
         if ((now.profiles || []).some((pr) => pr.id === next.id)) {
@@ -775,7 +875,7 @@ export async function launch({
         return json(201, { ok: true, profile: { ...next, token: undefined }, token: next.token });
       }
 
-      const profMatch = /^\/api\/profiles\/([a-z][a-z0-9_-]{0,47})(\/(?:token|rotate))?$/.exec(route);
+      const profMatch = /^\/api\/profiles\/([a-z][a-z0-9_-]{0,47})(\/(?:token|rotate|access))?$/.exec(route);
       if (profMatch) {
         const [, pid, sub] = profMatch;
         const editing = !sub && method === 'PUT';
@@ -783,6 +883,7 @@ export async function launch({
         const now = cfg.get();
         const existing = (now.profiles || []).find((pr) => pr.id === pid);
         if (!existing) throw fail('Profile not found.', 404);
+        if (sub === '/access' && method === 'GET') return json(200, cat.accessReport(existing));
         if (sub === '/token' && method === 'POST') {
           return json(200, { token: existing.token });
         }
@@ -800,6 +901,11 @@ export async function launch({
             ? (Object.hasOwn(data, 'servers') ? 'selected' : existing.scope)
             : data.scope;
           const updated = parseProfile({ ...existing, ...data, scope, id: pid, token: existing.token });
+          if (data.expectedAccess !== undefined && !isDeepStrictEqual(data.expectedAccess, accessRules(existing))) {
+            throw fail('Access changed while editing. Reopen the profile and review its current permissions.', 409);
+          }
+          validateToolGrants(updated, now.servers, existing);
+          skills.validateAssignment(updated, existing);
           cfg.save({ ...now, profiles: now.profiles.map((pr) => (pr.id === pid ? updated : pr)) });
           refreshToolStreams();
           return json(200, { ok: true });
@@ -852,6 +958,7 @@ export async function launch({
         const connections = new Map(next.servers.map((item) => [item.id, item]));
         const profiles = new Set(next.profiles.map((item) => item.id));
         cfg.save(next);
+        skills.reset();
         for (const old of previous.servers) {
           const restored = connections.get(old.id);
           const changed = !restored || signature(restored) !== signature(old);
@@ -914,6 +1021,19 @@ export async function launch({
         return json(201, { ok: true });
       }
 
+      if (method === 'POST' && route === '/api/tool-changes/mark-read') {
+        // At most 40 connections × 500 tools, with up to 177 bytes per ID.
+        const body = await readBody(req, 5 * 1024 * 1024);
+        return json(200, cat.markRead(body?.items));
+      }
+
+      if (method === 'POST' && route === '/api/tool-changes') {
+        const { server, name, readHash } = (await readBody(req)) || {};
+        const connection = cfg.get().servers.find(s => s.id === server);
+        if (!connection) throw fail('Connection not found.', 404);
+        return json(200, cat.changes(connection, name, readHash));
+      }
+
       const match = /^\/api\/servers\/([a-z][a-z0-9_-]{0,47})(\/(?:refresh|oauth\/start|oauth\/logout))?$/.exec(route);
       if (match) {
         const [, id, action] = match;
@@ -937,12 +1057,15 @@ export async function launch({
           return json(200, result);
         }
         if (action === '/oauth/logout' && method === 'POST') {
+          skills.invalidate(id);
           oauthStore.clear(id);
           cat.invalidate(id);
           return json(200, { ok: true });
         }
         if (!action && method === 'DELETE') {
-          cfg.save({ ...now, servers: now.servers.filter((s) => s.id !== id) });
+          const toolSnapshots = Object.fromEntries(Object.entries(now.toolSnapshots || {}).filter(([key]) => !key.startsWith(id + '/')));
+          cfg.save({ ...now, toolSnapshots, servers: now.servers.filter((s) => s.id !== id) });
+          skills.invalidate(id);
           oauthStore.clear(id);
           cat.invalidate(id);
           cat.notifyIfChanged();
@@ -954,22 +1077,15 @@ export async function launch({
           if (changed) {
             next = { ...next, allowlist: [], approvedHashes: Object.create(null), overrides: Object.create(null) };
           } else {
-            // Auto-lock schemaHash for newly approved or explicitly re-approved tools
-            const hashes = Object.assign(Object.create(null), old.approvedHashes || {}, next.approvedHashes || {});
-            for (const toolNameStr of next.allowlist) {
-              const curHash = cat.currentHash(id, toolNameStr);
-              if (curHash && (!hashes[toolNameStr] || data?.reapproveTool === toolNameStr)) {
-                hashes[toolNameStr] = curHash;
-              }
-            }
-            for (const k of Object.keys(hashes)) {
-              if (!next.allowlist.includes(k)) delete hashes[k];
-            }
-            next = { ...next, approvedHashes: hashes };
+            // Only the server may advance the comparison point. An edit from a
+            // stale tab must not erase a change or restore a revoked snapshot.
+            next.approvedHashes = Object.fromEntries(Object.entries(old.approvedHashes || {})
+              .filter(([name]) => next.allowlist.includes(name)));
           }
-          cfg.save({ ...now, servers: now.servers.map((s) => (s.id === id ? next : s)) });
+          cat.saveConnection(next);
+          if (changed) skills.invalidate(id);
           if (changed || old.enabled !== next.enabled) cat.invalidate(id);
-          cat.notifyIfChanged();
+          if (!cat.notifyIfChanged()) refreshToolStreams();
           return json(200, { ok: true, permissions_reset: changed });
         }
       }
@@ -1002,6 +1118,7 @@ export async function launch({
 
   cat.startApprovedDiscovery();
 
+  skills.checks.start();
   const displayHost = host === '0.0.0.0' ? '127.0.0.1' : host;
   return {
     server,
@@ -1014,6 +1131,7 @@ export async function launch({
       const p = new Promise((r) => server.close(r));
       server.closeAllConnections();
       tasks.close();
+      skills.close();
       await cat.close();
       await p;
     }

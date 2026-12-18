@@ -106,7 +106,7 @@ review: "持久化授权­" {
     top: 0
     left: 0
   }
-  approved: "config.json\n允许列表与结构哈希­" {
+  approved: "config.json\n授权与定义快照­" {
     class: [card; storage]
     width: 187
     top: 0
@@ -136,7 +136,7 @@ catalog: "实时工具目录­" {
   refresh -> snapshot: {class: dependency}
 }
 
-rules: "权限校验­\n视角、授权与结构哈希­" {
+rules: "权限校验­\n视角与工具授权­" {
   class: [card; emphasis]
   width: 258
   height: 78
@@ -180,7 +180,7 @@ operations: "Agent 操作" {
     top: 142
     left: 215
   }
-  enforce: "再次检查权限­\n拦截结构变化­" {
+  enforce: "再次检查权限­\n校验调用参数­" {
     class: [card; emphasis]
     top: 142
     left: 522
@@ -196,7 +196,7 @@ operations: "Agent 操作" {
     top: 142
     left: 931
   }
-  blocked: "参数结构已变化­\n需要重新授权­" {
+  blocked: "工具授权已撤销­\n拒绝调用­" {
     class: card
     width: 203
     top: 0
@@ -211,7 +211,7 @@ operations: "Agent 操作" {
   call -> active: {class: rpc}
   active -> enforce: {class: rpc}
   enforce -> validate: {class: rpc}
-  enforce -> blocked: "检测到变化­" {
+  enforce -> blocked: "无权限­" {
     class: dependency
     style.stroke: "#B46040"
     style.font-color: "#793E2C"

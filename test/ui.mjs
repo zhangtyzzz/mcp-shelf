@@ -24,7 +24,10 @@ function detectBrowser() {
 }
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'shelf-ui-'));
-const app = await launch({ dir, port: 0, demo: true });
+const skillsRoot = path.join(dir, 'fixtures');
+fs.mkdirSync(path.join(skillsRoot, 'review'), { recursive: true });
+fs.writeFileSync(path.join(skillsRoot, 'review', 'SKILL.md'), '---\nname: review\ndescription: Review documentation\n---\nReview.');
+const app = await launch({ dir, port: 0, demo: true, skillsRoot });
 const c = new Client({ name: 'ui-test', version: '1' });
 let browser;
 let oauthApp;
@@ -40,7 +43,7 @@ try {
   await p.goto(app.url);
   await p.getByRole('heading', { name: 'Connections', exact: true }).waitFor();
   assert.equal((await (await summary).json()).toolNamesOnly, true);
-  assert.equal(await p.title(), 'MCP Shelf · Tool Workbench');
+  assert.equal(await p.title(), 'MCP Shelf · Tools & Skills');
   assert.equal(await p.locator('#mode-label').textContent(), 'Local instance');
   // Footer version comes from /api/state, not a hard-coded HTML badge.
   assert.equal(await p.locator('#app-version').textContent(), 'v' + APP_VERSION);
@@ -49,7 +52,7 @@ try {
   // Verify live i18n switching (en -> zh-CN -> en)
   await p.locator('#lang-select').selectOption('zh-CN');
   await p.getByRole('heading', { name: '连接管理', exact: true }).waitFor();
-  assert.equal(await p.title(), 'MCP Shelf · 工具工作台');
+  assert.equal(await p.title(), 'MCP Shelf · 工具与技能');
   assert.equal(await p.locator('nav').getAttribute('aria-label'), '工作区导航');
   assert.equal(await p.locator('#lang-select').getAttribute('aria-label'), '界面语言');
   await p.locator('#lang-select').selectOption('en');
@@ -68,8 +71,9 @@ try {
   };
   await p.route(summaryRoute, cachedState);
   await p.reload();
-  await p.getByText('Using cached tools · retrying', { exact: true }).waitFor();
+  await p.getByText('Cached tools · retry on access', { exact: true }).waitFor();
   showCached = false;
+  await p.getByRole('button', { name: /Connections/ }).click();
   await p.getByText('Connected', { exact: true }).waitFor();
   await p.unroute(summaryRoute, cachedState);
 
@@ -210,6 +214,80 @@ try {
   await p.getByRole('button', { name: 'Clear', exact: true }).click();
   await p.getByText('No activity yet', { exact: true }).waitFor();
 
+  await p.locator('[data-view="skills"]').click();
+  const checkSkillsLayout = async () => {
+    const panels = await p.locator('.skill-stack > .panel').evaluateAll(elements =>
+      elements.map(el => el.getBoundingClientRect().toJSON()));
+    assert.equal(panels.length, 2);
+    assert.ok(panels[1].top - panels[0].bottom >= 16);
+    assert.ok(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  };
+  await p.getByRole('button', {name:'Preview',exact:true}).waitFor();
+  await checkSkillsLayout();
+  await p.setViewportSize({width:320,height:850});
+  await checkSkillsLayout();
+  await p.setViewportSize({width:390,height:850});
+  await p.locator('#lang-select').selectOption('zh-CN');
+  await p.getByRole('button', {name:'本机导入'}).click();
+  await checkSkillsLayout();
+  // Chromium headless shell cannot open an OS directory picker. Supply its FileList.
+  await p.locator('input[webkitdirectory]').evaluate((input, markdown) => {
+    const transfer = new DataTransfer();
+    for (const [name, text] of [['SKILL.md',markdown],['refs/guide.md','Example']]) {
+      const file = new File([text], name.split('/').pop());
+      Object.defineProperty(file, 'webkitRelativePath', {value:'review/'+name});
+      transfer.items.add(file);
+    }
+    input.files = transfer.files;
+    input.dispatchEvent(new Event('change'));
+  }, fs.readFileSync(path.join(skillsRoot,'review','SKILL.md'),'utf8'));
+  await p.getByText(/refs\/guide.md/).waitFor();
+  await p.getByRole('button', {name:'上传并预览'}).click();
+  await p.getByRole('button', {name:'加入技能目录'}).waitFor();
+  assert.doesNotMatch(await p.locator('.skill-preview').innerText(), /\bnull\b/);
+  await p.getByRole('button', {name:'加入技能目录'}).click();
+  await p.locator('.skill-row-head').getByText('待授权',{exact:true}).waitFor();
+  await checkSkillsLayout();
+  await p.locator('.skill-row-head').getByRole('button',{name:'授权',exact:true}).waitFor();
+  await p.locator('.skill-row-head').getByRole('button',{name:'详情'}).click();
+  await p.locator('.skill-review summary').filter({hasText:'SKILL.md'}).waitFor();
+  assert.equal(await p.locator('.skill-review pre:visible').count(), 0);
+  await p.locator('#lang-select').selectOption('en');
+  await p.getByRole('button',{name:'From device'}).click();
+  await p.locator('input[accept=".md"]').setInputFiles({
+    name:'SKILL.md',mimeType:'text/markdown',buffer:Buffer.from('---\nname: review\ndescription: Review documentation\n---\nRevised instructions.')
+  });
+  await p.getByRole('button',{name:'Upload for preview'}).click();
+  await p.locator('.change-code').getByText(/Revised instructions/).waitFor();
+  await p.getByRole('button',{name:'Save for review'}).click();
+  await p.locator('.skill-diff').waitFor({state:'hidden'});
+  const manageSkill = p.locator('.skill-stack').getByRole('button',{name:'Manage',exact:true});
+  await manageSkill.click();
+  await p.getByRole('button',{name:'History',exact:true}).click();
+  await p.getByRole('button',{name:'Compare before rollback'}).click();
+  await checkSkillsLayout();
+  await p.getByRole('button',{name:'Restore for review'}).click();
+  await p.locator('.skill-diff').waitFor({state:'hidden'});
+  await manageSkill.click();
+  p.once('dialog', dialog => dialog.accept());
+  await p.locator('.skill-stack').getByRole('button', {name:'Remove',exact:true}).click();
+  await p.locator('.skill-empty').waitFor();
+  await p.setViewportSize({width:1360,height:880});
+  await p.getByRole('button', {name:'Discover', exact:true}).click();
+  await p.getByRole('button', {name:'Discover Skills'}).click();
+  const approveSkill = p.locator('.skill-row-head').getByRole('button', {name:'Approve',exact:true});
+  await approveSkill.waitFor();
+  assert.equal(await p.locator('.skill-review pre').count(), 0);
+  await approveSkill.click();
+  await p.locator('.skill-row-head').getByText('approved', {exact:true}).waitFor();
+  assert.equal(await approveSkill.count(), 0);
+  await p.locator('.skill-row-head').getByRole('button', {name:'Details'}).click();
+  const manifest = p.locator('.skill-review').getByText('Manifest (JSON)');
+  await manifest.waitFor();
+  assert.equal(await p.locator('.skill-review pre:visible').count(), 0);
+  await manifest.click();
+  await p.getByText(/sha256:/).waitFor();
+
   // Generic endpoint and explicit profile scope
   await p.getByRole('button', { name: /Connect Agents/ }).click();
   await p.getByRole('heading', { name: 'Streamable HTTP', exact: true }).waitFor();
@@ -221,20 +299,136 @@ try {
   const pd = p.getByRole('dialog');
   await pd.getByLabel('Profile ID').fill('vps-demo');
   await pd.getByLabel('Display Name').fill('VPS Demo');
+  await pd.getByLabel('review (Server directory)').check();
   assert.equal(await pd.getByLabel('Connection Access').inputValue(), 'selected');
   await pd.getByLabel('Connection Access').selectOption('all');
-  await pd.getByLabel('Local Demo (demo)').waitFor({ state: 'hidden' });
+  await pd.getByLabel('Local Demo (demo)', {exact:true}).waitFor({ state: 'hidden' });
   await pd.getByRole('button', { name: 'Save Profile' }).click();
   const profile = p.locator('article').filter({ hasText: 'VPS Demo' });
   await profile.getByText(/All enabled connections/).waitFor();
   await profile.getByRole('button', { name: 'Edit', exact: true }).click();
+  assert.equal(await pd.getByLabel('review (Server directory)').isChecked(), true);
   await pd.getByLabel('Connection Access').selectOption('selected');
-  await pd.getByLabel('Local Demo (demo)').waitFor();
+  await pd.getByLabel('Local Demo (demo)', {exact:true}).waitFor();
   await pd.getByRole('button', { name: 'Save Profile' }).click();
   await profile.getByText(/No connection access/).waitFor();
+  await profile.getByRole('button', { name: 'Edit', exact: true }).click();
+  await pd.getByLabel('Tool exposure').selectOption('direct');
+  const saveProfile = pd.getByRole('button', {name:'Save Profile'});
+  const demoBox = pd.getByLabel('Local Demo (demo)', {exact:true});
+  assert.equal(await demoBox.isChecked(), false);
+  assert.equal(await saveProfile.isEnabled(), true);
+  await demoBox.check();
+  const preview = pd.locator('#direct-preview');
+  assert.match(await preview.textContent(), /Tools · 2/);
+  await pd.locator('.grant-row summary').click();
+  const rule = pd.getByRole('combobox', { name: 'Tool permissions for demo' });
+  assert.equal(await rule.inputValue(), 'inherit');
+  await rule.selectOption('custom');
+  assert.match(await preview.textContent(), /Tools · 0/);
+  await pd.getByRole('searchbox', { name: 'Filter tools by name' }).fill('ech');
+  assert.equal(await pd.getByLabel('add', { exact: true }).isVisible(), false);
+  await pd.getByRole('button', { name: 'Select visible tools' }).click();
+  assert.equal(await pd.getByLabel('add', { exact: true }).isChecked(), false);
+  await pd.getByRole('button', { name: 'Clear visible tools' }).click();
+  await pd.getByLabel('echo', { exact: true }).check();
+  assert.match(await preview.textContent(), /Tools · 1.*1 not exposed.*echo/);
+  await pd.getByLabel('Tool exposure').selectOption('gateway');
+  assert.equal(await demoBox.isChecked(), true);
+  await pd.getByLabel('Tool exposure').selectOption('direct');
+  assert.equal(await demoBox.isChecked(), true);
+  assert.equal(await pd.getByLabel('echo', { exact: true }).isChecked(), true);
+  await rule.selectOption('none');
+  assert.match(await preview.textContent(), /Tools · 0/);
+  assert.equal(await pd.getByLabel('review (Server directory)').isChecked(), true);
+  await rule.selectOption('custom');
+  await p.setViewportSize({ width: 390, height: 844 });
+  assert.ok(await pd.locator('.form-inner').evaluate(el => el.scrollWidth <= el.clientWidth));
+  await p.setViewportSize({ width: 1360, height: 880 });
+  await pd.getByRole('button', { name: 'Save Profile' }).click();
+  await profile.getByText('Direct', { exact: true }).waitFor();
+  await profile.locator('summary').click();
+  await profile.getByText('demo · echo').waitFor();
+  const more = profile.getByRole('button', { name: 'More actions for VPS Demo' });
+  const rotate = profile.getByRole('button', { name: 'Rotate', exact: true });
+  assert.equal(await rotate.isVisible(), false);
+  await more.click();
+  await rotate.press('Escape');
+  assert.equal(await rotate.isVisible(), false);
+  await profile.getByRole('button', { name: 'Show & Copy Token' }).click();
+  await profile.locator('pre').waitFor();
+  await profile.getByRole('button', { name: 'Close' }).click();
+  assert.equal(await profile.locator('pre').count(), 0);
+  assert.deepEqual(app.config.get().profiles.find(x => x.id === 'vps-demo').toolGrants.demo, ['echo']);
 
   await p.setViewportSize({ width: 390, height: 844 });
   assert.equal(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+
+  // Save and reopen a real multi-connection profile with pinned tools and a Skill.
+  const original = app.config.get();
+  const second = { ...original.servers.find(s => s.id === 'demo'), id:'second', label:'Second' };
+  const draft = { ...original.profiles.find(x => x.id === 'vps-demo'), servers:['second','demo'],
+    toolMode:'gateway', toolGrants:{ demo:['echo'], second:['add'] } };
+  app.config.save({ ...original, servers:[...original.servers,second], profiles:[draft] });
+  await app.catalog.refresh(second, true);
+  for (const toolMode of ['direct','gateway']) {
+    await p.reload();
+    await profile.getByRole('button', { name: 'Edit', exact: true }).click();
+    await pd.getByLabel('Tool exposure').selectOption(toolMode);
+    assert.equal(await pd.locator('input[name=srv]:checked').count(),2);
+    assert.equal(await pd.getByLabel('review (Server directory)').isChecked(),true);
+    if (toolMode === 'direct') assert.match(await preview.textContent(), /Tools · 2.*demo__echo · second__add/);
+    assert.ok(await pd.locator('.form-inner').evaluate(el => el.scrollWidth <= el.clientWidth));
+    await saveProfile.click();
+    await pd.waitFor({state:'hidden'});
+    assert.deepEqual(app.config.get().profiles[0],{...draft,toolMode});
+  }
+  app.config.save(original);
+
+  const longProfiles = async route => {
+    const response = await route.fetch();
+    const json = await response.json();
+    const demo = json.servers[0];
+    json.servers = [demo, {...demo, label:'Second', id:'second',
+      directPreview:demo.directPreview.map(t => ({...t, qualifiedName:'second__'+t.name}))}];
+    json.profiles = ['Research', 'Shared', 'Engineering'].map((label, i) => ({
+      ...json.profiles[0], label, id: label.toLowerCase(), toolMode: 'gateway',
+      description: i === 1 ? 'Read-only web research, technical documentation and scientific literature discovery and citation lookup.' : 'Shared research tools',
+      servers: i === 2 ? [demo.id, 'second'] : Array.from({ length: i === 1 ? 8 : 16 }, (_, n) => 'research-connection-' + n),
+      toolGrants: {}, skillIds: []
+    }));
+    await route.fulfill({response, json});
+  };
+  await p.route('**/api/state*', longProfiles);
+  await p.reload();
+  await p.locator('.profile-row').first().waitFor();
+  await p.locator('.profile-row').last().getByRole('button',{name:'Edit',exact:true}).click();
+  await pd.getByLabel('Tool exposure').selectOption('direct');
+  assert.equal(await saveProfile.isEnabled(), true);
+  assert.equal(await pd.locator('.grant-row:visible').count(), 2);
+  assert.match(await preview.textContent(), /Tools · 4.*demo__echo.*second__echo/);
+  await pd.getByLabel('Tool exposure').selectOption('gateway');
+  assert.equal(await pd.locator('input[name=srv]:checked').count(), 2);
+  await pd.getByLabel('Connection Access').selectOption('all');
+  await pd.getByLabel('Tool exposure').selectOption('direct');
+  assert.equal(await pd.getByLabel('Connection Access').inputValue(), 'all');
+  assert.match(await preview.textContent(), /Tools · 4.*demo__echo.*second__echo/);
+  await pd.getByLabel('Tool exposure').selectOption('gateway');
+  assert.equal(await pd.getByLabel('Connection Access').inputValue(), 'all');
+  await pd.getByRole('button',{name:'Cancel'}).click();
+  for (const width of [1280, 390]) {
+    await p.setViewportSize({width, height: 850});
+    const offsets = await p.locator('.profile-row > .actions').evaluateAll(rows =>
+      rows.map(row => Array.from(row.children, el => el.getBoundingClientRect().left)));
+    assert.equal(offsets.length, 3);
+    assert.deepEqual(offsets[0], offsets[1]);
+    assert.equal(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+  }
+  await p.locator('.profile-row summary').first().click();
+  await p.getByText(/research-connection-15/).first().waitFor();
+  await p.unroute('**/api/state*', longProfiles);
+  await p.reload();
+  await profile.waitFor();
 
   // Curated Templates dialog (Exa Search)
   await p.getByRole('button', { name: /Connections/ }).click();
@@ -341,10 +535,39 @@ try {
   // Mocked server responses: icon filtering, unknown setting values, non-JSON errors,
   // and central handling of an expired admin session.
   await p.setViewportSize({ width: 1360, height: 880 });
+  let unread = true;
+  let echoUnread = true;
+  const batches = [];
+  await p.route('**/api/tool-changes/mark-read', async route => {
+    const { items } = route.request().postDataJSON();
+    batches.push(items);
+    const read = items.map(t => t.tool_id);
+    if (read.includes('demo/echo')) echoUnread = false;
+    if (read.includes('demo/changed')) unread = false;
+    await route.fulfill({ json: { read, skipped: [] } });
+  });
+  await p.route('**/api/tool-changes', async route => {
+    const body = route.request().postDataJSON();
+    assert.equal(body.name, 'changed');
+    if (body.readHash === 'new') unread = false;
+    await route.fulfill({ json: { hash: 'new', fields: [
+      {path:['description'],before:'Original text',after:'Updated <img src=x> text'},
+      {path:['inputSchema','properties','long'.repeat(32)],after:{type:'string'}}
+    ] } });
+  });
   const decorate = async route => {
     const response = await route.fetch();
     const state = await response.json();
-    for (const tool of state.servers.find(s => s.id === 'demo')?.tools || []) {
+    const demo = state.servers.find(s => s.id === 'demo');
+    demo.allowlist = ['echo', 'changed'];
+    demo.tools.push({ ...demo.tools[0], tool_id:'demo/changed', name:'changed', definitionChanged:unread });
+    for (const tool of demo.tools) {
+      if (tool.name === 'echo') tool.definitionChanged = echoUnread;
+      if (tool.name === 'add') {
+        tool.title = 'LongTitle'.repeat(15);
+        tool.description = 'Multi-step research and comparison across sources. '.repeat(10);
+        tool.annotations = { readOnlyHint:true, idempotentHint:true };
+      }
       tool.icons = tool.name === 'echo'
         ? [{ src: 'https://example.com/icon.png' }]
         : [{ src: 'data:image/png;base64,iVBORw0KGgo=' }];
@@ -358,6 +581,73 @@ try {
   const cardOf = id => p.locator('.tool').filter({ has: p.getByRole('heading', { name: id, exact: true }) });
   assert.equal(await cardOf('demo/echo').locator('img').count(), 0);
   assert.equal(await cardOf('demo/add').locator('img.tool-icon').count(), 1);
+  // Long copy and a definition notice must not move the access columns.
+  for (const locale of ['zh-CN', 'en']) {
+    await p.locator('#lang-select').selectOption(locale);
+    await cardOf('demo/changed').locator('[data-key="changes:demo/changed"]').waitFor();
+    for (const width of [1360, 850, 390, 320]) {
+      await p.setViewportSize({width, height:880});
+      assert.ok(await p.locator('#tool-results .panel-head').evaluate(h => h.scrollWidth <= h.clientWidth));
+      assert.ok(await p.locator('[data-key="mark-all-read"]').isVisible());
+      const changeButton = cardOf('demo/changed').locator('.change-link');
+      await changeButton.click();
+      const changes = p.locator('dialog.tool-changes');
+      await changes.waitFor();
+      assert.equal(await changes.locator('img').count(), 0);
+      assert.match(await changes.innerText(), /Original text/);
+      assert.match(await changes.innerText(), /Updated <img src=x> text/);
+      assert.ok(await changes.locator('.changes-body').evaluate(r => r.scrollWidth <= r.clientWidth));
+      await p.keyboard.press('Escape');
+      assert.ok(await cardOf('demo/changed').locator('.pill.ok').isVisible());
+      const bulk = await p.locator('#tool-results .panel-head > .actions button').evaluateAll(buttons =>
+        buttons.map(b => b.getBoundingClientRect().top));
+      assert.equal(bulk.length, 2);
+      assert.equal(bulk[0], bulk[1]);
+      const controls = await p.locator('.tool-top > .actions').evaluateAll(rows =>
+        rows.map(row => Array.from(row.children, node => {
+          const {x,y,width,height} = node.getBoundingClientRect();
+          return {x, width, center:y+height/2};
+        })));
+      assert.equal(controls.length, 3);
+      for (const [status, toggle] of controls) {
+        assert.ok(Math.abs(status.center - toggle.center) < 1);
+        assert.equal(status.x, controls[0][0].x);
+        assert.equal(toggle.x, controls[0][1].x);
+        assert.ok(status.x + status.width < toggle.x && toggle.x + toggle.width <= width);
+      }
+      const badges = await cardOf('demo/add').locator('.badge').evaluateAll(nodes =>
+        nodes.map(n => n.getBoundingClientRect().top));
+      assert.equal(badges.length, 2);
+      assert.equal(badges[0], badges[1]);
+      assert.ok(await p.locator('.tool').evaluateAll(rows => rows.every(r => r.scrollWidth <= r.clientWidth)));
+    }
+  }
+  const markAll = p.locator('[data-key="mark-all-read"]');
+  const searchTools = p.locator('[data-key="tools-search"]');
+  await searchTools.fill('demo/echo');
+  assert.equal(await markAll.innerText(), 'Mark 1 as read');
+  await markAll.click();
+  await markAll.waitFor({state:'hidden'});
+  assert.deepEqual(batches[0].map(t => t.tool_id), ['demo/echo']);
+  assert.match(batches[0][0].hash, /^[0-9a-f]{12}$/);
+  await searchTools.fill('');
+  await p.locator('[data-key="changed-only"]').click();
+  assert.equal(await p.locator('.tool').count(), 1);
+  await cardOf('demo/changed').locator('.change-link').click();
+  await p.locator('[data-key="mark-read"]').click();
+  await cardOf('demo/add').waitFor();
+  assert.equal(await p.locator('#tool-results .change-link').count(), 0);
+  assert.ok(await cardOf('demo/changed').locator('.pill.ok').isVisible());
+  unread = echoUnread = true;
+  await p.reload();
+  await p.locator('[data-key="changed-only"]').click();
+  assert.equal(await p.locator('.tool').count(), 2);
+  await markAll.click();
+  await markAll.waitFor({state:'hidden'});
+  assert.deepEqual(batches[1].map(t => t.tool_id).sort(), ['demo/changed','demo/echo']);
+  assert.equal(await p.locator('.tool .pill.ok').count(), 2);
+  assert.equal(await p.locator('.tool').count(), 3);
+  await p.setViewportSize({width:1360, height:880});
   await p.getByRole('button', { name: /Activity/ }).click();
   assert.equal(await p.getByRole('combobox', { name: 'Max entries' }).inputValue(), '123');
   assert.equal(await p.getByRole('combobox', { name: 'Stdio idle sleep' }).inputValue(), '7');
@@ -385,13 +675,13 @@ try {
   });
   await p.goto(oauthApp.url);
   await p.getByRole('heading', { name: 'Sign in to MCP Shelf', exact: true }).waitFor();
-  assert.equal(await p.title(), 'MCP Shelf · Tool Workbench');
+  assert.equal(await p.title(), 'MCP Shelf · Tools & Skills');
   assert.equal(await p.locator('#instance-tag').innerText(), 'Remote');
   assert.equal(await p.locator('#mode-label').textContent(), 'Remote instance');
   await p.locator('#lang-select').selectOption('zh-CN');
   await p.getByRole('heading', { name: '登录 MCP Shelf 管理台', exact: true }).waitFor();
-  assert.equal(await p.title(), 'MCP Shelf · 工具工作台');
-  assert.equal(await p.locator('aside header small').textContent(), '工具工作台');
+  assert.equal(await p.title(), 'MCP Shelf · 工具与技能');
+  assert.equal(await p.locator('aside header small').textContent(), '工具与技能');
   assert.equal(await p.locator('#instance-tag').innerText(), '远程实例');
   assert.equal(await p.locator('#mode-label').textContent(), '远程实例');
 

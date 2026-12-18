@@ -18,6 +18,7 @@ jobs:
             node: '22'
           - os: ubuntu-latest
             node: '24'
+          # Keep the runner label in sync with the required check on master.
           - os: macos-latest
             node: '24'
     runs-on: ${{ matrix.os }}
@@ -33,7 +34,9 @@ jobs:
       - run: npm test
       - name: Verify npm package tarball
         if: matrix.os == 'ubuntu-latest' && matrix.node == '24'
-        run: npm pack --dry-run
+        run: |
+          npm pack --dry-run
+          npm run test:package
 
   ui:
     timeout-minutes: 10

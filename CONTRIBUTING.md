@@ -30,6 +30,8 @@ ui/
   locales/      # Translation dictionaries (en.js, zh-CN.js, ...)
   icon.svg      # App icon
 test/
+  skills.test.mjs   # Static file integrity, chained gateways and official v2 client
+  package.mjs       # Production-only installation, upgrade and restore smoke test
   gateway.test.mjs  # Core protocol, allowlist, remote auth & security tests
   cli.test.mjs      # CLI end-to-end against local & remote gateways; docs/cli.md freshness
   ui.mjs            # Playwright E2E (desktop/mobile, i18n, playground, live MCP)
@@ -56,6 +58,14 @@ MCP Shelf uses a clean two-channel release model backed by GitHub Actions + GHCR
 2. After CI passes and the PR merges into `alpha`, GHCR publishes `:alpha` automatically for dogfooding.
 3. When ready to release, update the version and changelog, then merge `alpha` into `master`. Push a `vX.Y.Z` tag matching `package.json`. The tag's own protocol and browser tests must pass before it publishes `:stable` and `:latest`.
 
+## Contributing an upstream integration example
+
+Use [Exa](docs/integrations/exa.md) as a template. Add English and Simplified Chinese guides under `docs/integrations/` and link both indexes in alphabetical order. Keep provider walkthroughs out of the root READMEs.
+
+- Document setup, tool review, profile scope and a reproducible call with an expected result. Describe what you verified in the PR.
+- Explain authentication, data sent upstream and any relevant costs or limits. Use public inputs and omit credentials.
+- Link to official documentation. Omit promotional copy, logos, referral links and vendor comparisons. Disclose any affiliation in the PR.
+
 ## Adding a New Language (i18n)
 
 1. Copy [ui/locales/en.js](ui/locales/en.js) to `ui/locales/<code>.js` (e.g. `ja.js`, `ko.js`, `de.js`, `fr.js`) and translate the values.
@@ -67,6 +77,7 @@ MCP Shelf uses a clean two-channel release model backed by GitHub Actions + GHCR
 ```sh
 npm test
 npm run test:ui
+npm run test:package
 ```
 
 If you modified MCP protocol or bridge behavior and have Codex / Grok / Claude CLIs installed:
@@ -76,6 +87,10 @@ node test/codex.mjs --roundtrip
 node test/grok.mjs
 node test/claude.mjs
 ```
+
+## Changing access rules
+
+Read the [authorization contract](docs/access.md#implementation-contract) before adding a transport or a permission. Apply the same decisions to discovery and execution. Test a denied name even when a client already knows its exact ID. Configuration and backup changes must fail closed on unsupported formats. Every new label needs English and Simplified Chinese text.
 
 ## Security Invariants
 

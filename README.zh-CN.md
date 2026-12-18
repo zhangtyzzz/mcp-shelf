@@ -6,9 +6,9 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-007aff.svg)](LICENSE)
 [![Zero Build](https://img.shields.io/badge/ui-zero--build%20vanilla%20ESM-5856d6)](#)
 
-**一次配置 MCP，多个 Agent 共用。**
+**集中管理 MCP 工具和技能，为每个 Agent 分配所需权限。**
 
-MCP Shelf 是一个轻量、零构建的 MCP 网关与可视化工作台，可在本机运行或远程自部署。Codex、Claude Code、Google Antigravity 等客户端各自只需注册一个 `mcp-shelf` 服务，即可共享上游配置，并按需获取工具的 JSON Schema。
+MCP Shelf 是一个轻量、零构建的 MCP 网关与可视化工作台，支持本地运行和远程自部署。为不同项目创建独立的接入地址，按视角分配工具和审核过的技能。客户端可以通过聚合模式按需发现工具，也可以通过直通模式直接看到多个连接下的已授权工具。
 
 > [!TIP]
 > **AI Agent 请从这里开始。** 工作台里的每个操作都有对应的 `mcp-shelf` 命令，并支持 `--json` 输出：部署、添加连接、授权工具、配置权限视角、接入客户端、导出与导入。运行 `mcp-shelf help --json` 获取机器可读的命令清单，或直接跳到 [面向 AI Agent 的 CLI](#面向-ai-agent-的-cli)。
@@ -31,7 +31,9 @@ MCP Shelf 是一个轻量、零构建的 MCP 网关与可视化工作台，可�
 
 [工具发现与权限校验](docs/architecture/catalog.zh-CN.png) · [OAuth 信任边界](docs/architecture/oauth.zh-CN.png) · [D2 源文件](docs/architecture)
 
-## 核心工作流（3 个元工具）
+## 聚合模式（默认）
+
+也可以配置[直通视角](docs/access.zh-CN.md)，同时展示多个连接下的已授权工具。两种模式都能独立分配[技能](docs/skills.zh-CN.md)。
 
 | 元工具 | 用途 |
 |---|---|
@@ -43,7 +45,9 @@ MCP Shelf 是一个轻量、零构建的 MCP 网关与可视化工作台，可�
 
 连接摘要最多预览 20 个连接。详细描述超出字符预算时，会切换为精简的服务 ID 列表。可用 `list_mcps` 返回的 `next_offset` 分页查看完整目录。
 
-启动时，Shelf 会在后台读取已启用且有工具授权的连接。读取失败后最多重试三次，每次分别等待 5、15、30 秒。上游恢复后，工作台会显示重新读到的已开放工具。
+启动时，Shelf 对已启用且有工具授权的连接预读一次目录。预读失败后，首次相关发现或调用可以立即重连。若仍然失败，后续发现请求按 30、60、120、300 秒逐级冷却，最长 300 秒。冷却结束后等下次访问再试，空闲时不定时重试。并发请求共享一次刷新。
+
+聚合和直通共用 60 秒内存目录缓存。发现时可以先返回上次成功的完整目录，再按需刷新。调用时只访问目标连接，可以跳过发现冷却，但必须有可用连接并通过当前权限和有效参数结构校验。Shelf 不缓存执行结果，也不自动重放失败的调用。
 
 ## 快速开始
 
@@ -66,6 +70,10 @@ npm start
 1. 在 **连接管理** 选一个精选模板，点击 **添加连接**，或用 **导入 JSON** 粘贴包含 `mcpServers` 的配置。旧版 SSE 上游可选 **旧版 HTTP+SSE**，也可在 JSON 中指定 `"type": "sse"`。
 2. 点击 **读取工具** 测试连接，在 **工具目录** 勾选要开放的工具。
 3. 打开 **接入 Agent**，把 **Streamable HTTP** 地址复制到客户端，使用 OAuth 2.1 登录或配置 Bearer 令牌。每个权限视角有独立的地址和凭据。
+
+查看[上游接入示例](docs/integrations/README.zh-CN.md)，了解如何配置连接并验证工具调用。
+
+**直通模式**沿用聚合模式的视角权限。单选连接保留原名，多选或选择全部时使用 `parallel__web_search` 这样的工具名。在**接入 Agent**中新建权限视角并选择**直通模式**，或运行 `mcp-shelf profile add native --server exa --server parallel --tool-mode direct`，然后使用该视角的地址。批准可代为调用其他工具的入口前，请检查上游账号权限。
 
 导入 URL 本身就是凭据的托管端点时，保留 **加密保存远程 URL**。Shelf 把密钥留在实例的数据目录。把 Shelf JSON 备份恢复到其他实例后，需要重新输入受保护的 URL 和直接粘贴的 Token。
 
@@ -126,7 +134,7 @@ mcp.example.com {
 
 ## 面向 AI Agent 的 CLI
 
-MCP Shelf 自带完整 CLI：人在工作台能做的事，Agent 都可以在终端完成。管理命令调用的是与工作台相同的 REST API，工具定义锁定、漂移保护和 `tools/list_changed` 通知的行为完全一致。
+MCP Shelf 自带完整 CLI：人在工作台能做的事，Agent 都可以在终端完成。管理命令调用的是与工作台相同的 REST API，工具授权、定义变更提示和 `tools/list_changed` 通知的行为完全一致。
 
 ```sh
 npm link                      # 在仓库目录执行一次，把 `mcp-shelf` 加入 PATH
@@ -202,8 +210,8 @@ docker exec mcp-shelf node src/main.mjs doctor    # 也可以在容器内运行 
 | 运行与部署 | `start`、`stop`、`serve`、`status`、`doctor`、`deploy docker` |
 | 远程登录 | `login`、`logout` |
 | 连接 | `server list`、`server get`、`server add`、`server update`、`server enable`、`server disable`、`server remove`、`server refresh`、`server oauth`、`server oauth-reset`、`templates` |
-| 工具 | `tool list`、`tool get`、`tool approve`、`tool revoke`、`tool reapprove`、`tool describe`、`tool call` |
-| 权限视角 | `profile list`、`profile add`、`profile update`、`profile remove`、`profile token`、`profile rotate` |
+| 工具 | `tool list`、`tool get`、`tool approve`、`tool revoke`、`tool mark-read`、`tool describe`、`tool call` |
+| 权限视角 | `profile list`、`profile access`、`profile add`、`profile update`、`profile remove`、`profile token`、`profile rotate` |
 | 接入 Agent | `connect`、`stdio`、`token show`、`token rotate` |
 | 备份 | `export`、`import`、`restore` |
 | 管理 | `settings get`、`settings set`、`meta get`、`meta set`、`meta reset`、`logs`、`logs clear`、`tasks`、`tasks cancel`、`config` |
@@ -218,19 +226,21 @@ docker exec mcp-shelf node src/main.mjs doctor    # 也可以在容器内运行 
 4. **元工具描述**：实时预览自动注入给 Agent 的精简服务摘要与目录指纹，自定义三个元工具文案或一键恢复默认。
 5. **接入 Agent**：复制 Streamable HTTP 地址，查看和轮换令牌，管理权限视角。
 
+## 技能分发
+
+可从 skills.sh、公开 GitHub、本机文件夹、只读服务器目录或 HTTP 上游[分发静态技能](docs/skills.zh-CN.md)。在列表中授权可信版本并分配给权限视角。客户端需支持 MCP `2026-07-28` 和 Skills 扩展。
+
 ## 备份与恢复
 
 在 **连接管理** 下载 Shelf 备份，保存连接、工具授权、设置、描述和权限视角。恢复会用 Shelf 备份替换当前配置。同 ID 的权限视角沿用本机令牌。环境变量值、网关令牌和 OAuth 凭据由当前实例单独保存。命令行可用 `mcp-shelf export -o shelf-backup.json` 导出，用 `mcp-shelf restore shelf-backup.json --yes` 恢复。
 
 ## 权限视角与升级
 
-权限视角可选择「全部已启用连接」或「指定连接」。指定模式下，空列表表示无连接访问权限。从 v0.8.5 或更早版本升级时，原权限和令牌会保留。网关会将旧配置备份为权限为 `0600` 的 `config.v1.json`。
+权限视角可选择连接并按连接设置[工具权限](docs/access.zh-CN.md)。可继承全局授权、仅允许指定工具，或禁用全部工具但保留已分配的技能。运行 `mcp-shelf profile access <id>` 可查看各项权限的判断结果。
 
 通过 `/mcp/<profile>` 进行 OAuth 授权时，使用该端点的完整 URL 作为资源地址。授权页会将授权绑定到 URL 对应的权限视角。
 
-旧版本会拒绝加载新格式。回滚时先停止网关并备份当前配置，检查快照中是否有升级后已撤销的权限或凭据，再将快照恢复为 `config.json` 后启动旧版本。快照之后的改动需要重新应用。
-
-回退到 v0.8.9 或更早版本时，请使用添加带查询参数的上游 URL 之前的配置。
+首次启动时，Shelf 将 v1 或 v2 配置升级为 v3，保留令牌和连接范围。原配置以 `config.v1.json` 或 `config.v2.json` 保存在私有配置目录。新版本要求备份格式 v2，请在升级后重新导出备份。恢复备份会清除技能审批和分配记录。
 
 ## 安全与边界
 
@@ -238,7 +248,7 @@ docker exec mcp-shelf node src/main.mjs doctor    # 也可以在容器内运行 
 - **上游凭据**通过 `envKeys` 和 `bearerEnv` 引用环境变量名。受保护的端点 URL 和直接粘贴的 Bearer Token 加密保存，OAuth 令牌与配置备份分开存储。
 - **四重本机管理台防护**：仅监听 `127.0.0.1`，严格校验 `Host`、`Origin`、`Sec-Fetch-Site` 与 `X-Shelf-CSRF`。请勿将管理台暴露至公网或共享网络。
 - **最小权限原则**下，新发现的工具默认禁止。更改上游命令、URL 或凭据设置会自动重置旧授权。`stdio` 进程继承当前系统用户权限，**请仅添加可信服务**。
-- **定义锁定**：授权工具时会锁定其完整定义的指纹，包括输入/输出 Schema、标题、描述和注解。开启严格漂移保护后，任何变化都会阻止调用，直到重新授权。
+- **定义变更**。同一连接下，同名工具保留授权，即使上游改变行为也会继续可用。在**工具目录 → 查看变更**中对比新旧定义。如果不再信任该工具，请撤销授权。新增或改名的工具需要单独授权。
 - **静态加密范围**：加密保护的是 `config.json` 和下载的备份。加密密钥、上游 OAuth 令牌和会话状态位于数据目录的 `oauth/` 文件夹（权限 `0600`），能以 Shelf 用户身份读取该目录的人即可使用这些凭据。
 - **调用约束**：输入请求上限 1 MiB，上游回包上限 512 KB，发现超时 12s，调用超时 30s，不自动重试写操作。
 

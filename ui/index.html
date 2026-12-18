@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>MCP Shelf · Tool Workbench</title>
+  <title>MCP Shelf · Tools &amp; Skills</title>
   <link rel="icon" href="__ASSET_BASE__/icon.svg">
   <link rel="stylesheet" href="__ASSET_BASE__/style.css">
   <link rel="modulepreload" href="__ASSET_BASE__/i18n.js">
@@ -18,7 +18,7 @@
         <img src="__ASSET_BASE__/icon.svg" alt="">
         <div>
           <strong>MCP Shelf</strong>
-          <small data-i18n="app.subtitle">Tool Workbench</small>
+          <small data-i18n="app.subtitle">Tools &amp; Skills</small>
         </div>
       </header>
       <div class="overline" data-i18n="nav.workspace">Workspace</div>
@@ -40,6 +40,12 @@
             <rect x="9" y="9" width="5" height="5" rx="1.2"/>
           </svg>
           <span data-i18n="nav.tools">Tool Catalog</span>
+        </button>
+        <button data-view="skills">
+          <svg class="nav-ic" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+            <path d="M2 2.5h4l2 1.5 2-1.5h4v10h-4L8 14l-2-1.5H2zM8 4v10"/>
+          </svg>
+          <span data-i18n="nav.skills">Skills</span>
         </button>
         <button data-view="logs">
           <svg class="nav-ic" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
@@ -222,16 +228,40 @@
           <label><span data-i18n="profiles.id">Profile ID</span><input name="id" required maxlength="48" placeholder="vps-prod"></label>
           <label><span data-i18n="profiles.label">Display Name</span><input name="label" maxlength="100" placeholder="VPS Production"></label>
         </div>
-        <label><span data-i18n="profiles.desc">Description (optional)</span><input name="description" maxlength="400" placeholder="Only search & docs tools"></label>
-        <label><span data-i18n="profiles.scope">Connection Access</span>
-          <select name="scope">
-            <option value="selected" data-i18n="profiles.selectedServers">Selected connections</option>
-            <option value="all" data-i18n="profiles.allServers">All enabled connections</option>
-          </select>
-        </label>
+        <label><span data-i18n="profiles.desc">Description (optional)</span><input name="description" maxlength="400" data-i18n-placeholder="profiles.descHint" placeholder="Only search & docs tools"></label>
+        <div class="cols">
+          <label><span data-i18n="profiles.mode">Tool exposure</span>
+            <select name="toolMode">
+              <option value="gateway" data-i18n="profiles.gateway">Gateway</option>
+              <option value="direct" data-i18n="profiles.direct">Direct</option>
+            </select>
+          </label>
+          <label><span data-i18n="profiles.scope">Connection Access</span>
+            <select name="scope">
+              <option value="selected" data-i18n="profiles.selectedServers">Selected connections</option>
+              <option value="all" data-i18n="profiles.allServers">All enabled connections</option>
+            </select>
+          </label>
+        </div>
+        <input type="search" id="profile-connection-filter" hidden data-i18n-placeholder="profiles.filterConnections" data-i18n-aria="profiles.filterConnections">
+        <span class="sub" id="profile-no-results" hidden data-i18n="profiles.noConnections"></span>
         <div id="profile-server-fields">
           <div class="sub" data-i18n="profiles.servers">Choose the connections this profile can access.</div>
           <div id="profile-servers" class="check-grid"></div>
+        </div>
+        <div id="profile-grants" hidden>
+          <strong data-i18n="profiles.grants"></strong>
+          <div class="sub" data-i18n="profiles.grantsHint"></div>
+          <div id="grant-rows"></div>
+        </div>
+        <div id="direct-details" hidden>
+          <p class="tip" data-i18n="profiles.directHint"></p>
+          <p class="sub mono" id="direct-preview" aria-live="polite"></p>
+        </div>
+        <div id="profile-skills-section" hidden>
+          <strong data-i18n="nav.skills"></strong>
+          <div class="sub" data-i18n="skills.assign"></div>
+          <div id="profile-skills" class="check-grid"></div>
         </div>
         <p id="profile-error" class="err" role="alert"></p>
       </div>

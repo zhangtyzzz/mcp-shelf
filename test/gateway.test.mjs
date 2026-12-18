@@ -214,7 +214,7 @@ test('profile scopes migrate with existing tokens and empty selections stay clos
  const backup = path.join(dir, 'config.v1.json');
  assert.equal(fs.readFileSync(backup, 'utf8'), original);
  if (process.platform !== 'win32') assert.equal(fs.statSync(backup).mode & 0o777, 0o600);
- assert.equal(app.config.get().version, 2);
+ assert.equal(app.config.get().version, 3);
  assert.equal(app.config.get().token, legacy.token);
  assert.deepEqual(app.config.get().profiles.map(p => [p.scope, p.token]), [
   ['all', legacy.profiles[0].token], ['selected', legacy.profiles[1].token]
@@ -249,13 +249,15 @@ test('profile scopes migrate with existing tokens and empty selections stay clos
  assert.equal(fs.readFileSync(backup, 'utf8'), original);
 });
 
-test('startup retries approved connections and agents can reconnect on demand', {timeout: 10_000}, async t => {
+test('startup warms approved connections once and failed catalogs recover on demand', {timeout: 10_000}, async t => {
  const f = await fixture(t);
  const requested = [];
  const slowStarted = Promise.withResolvers();
+ const attempts=new Map();
  const finishSlow = Promise.withResolvers();
  const upstream = http.createServer(async (req, res) => {
   const firstRequest = !requested.includes(req.url);
+  if(req.method==='POST') attempts.set(req.url,(attempts.get(req.url)||0)+1);
   requested.push(req.url);
   if (req.url === '/slow' && firstRequest) {
    slowStarted.resolve();
@@ -285,12 +287,14 @@ test('startup retries approved connections and agents can reconnect on demand', 
  for (const [id, enabled, allowlist] of [
   ['slow', true, ['sample']],
   ['on-demand', true, ['sample']],
+  ['native', true, ['sample']],
   ['unapproved', true, []],
   ['disabled', false, ['sample']]
  ]) {
   await f.api('servers', 'POST', {id, enabled, allowlist, transport: 'http', url: url + '/' + id}, 201);
  }
 
+ const direct = await f.api('profiles','POST',{id:'native',servers:['native'],toolMode:'direct'},201);
  await f.restart();
  await slowStarted.promise;
  const waitForState = async predicate => {
@@ -311,9 +315,30 @@ test('startup retries approved connections and agents can reconnect on demand', 
 
  finishSlow.resolve();
  const settled = await waitForState(s => !s.startupDiscoveryPending);
- assert.deepEqual([...new Set(requested)].sort(), ['/on-demand', '/slow']);
+ assert.deepEqual([...new Set(requested)].sort(), ['/native','/on-demand', '/slow']);
  assert.equal(requested.filter(url => url === '/on-demand').length, callsAfterRecovery);
- const [demo, slow, , unapproved, disabled] = settled.servers;
+ const [demo, failed, , native, unapproved, disabled] = settled.servers;
+ assert.equal(failed.status,'error');
+ assert.equal(native.status,'error');
+ assert.equal(attempts.get('/slow'),1);
+ assert.equal(attempts.get('/native'),1);
+ // Overlapping requests for the same failed connection share one discovery.
+ const [found, listed] = await Promise.all([
+  data(agent,'search_tool',{tool_id:'slow/sample'}),
+  data(agent,'list_mcps',{server_id:'slow'})
+ ]);
+ assert.equal(found.total,1);
+ assert.equal(listed.servers[0].tool_count,1);
+ assert.equal(attempts.get('/slow'),4); // failed warm-up, initialize, initialized, tools/list
+ assert.equal(attempts.get('/native'),1);
+ const client = new Client({name:'direct',version:'1'});
+ t.after(()=>client.close());
+ await client.connect(httpClient(f.app.url+'/mcp/native',{Authorization:'Bearer '+direct.token}));
+ assert.deepEqual((await client.listTools()).tools.map(t=>t.name),['sample']);
+ assert.equal(attempts.get('/native'),4);
+ assert.deepEqual(await data(client,'sample'),{recovered:true});
+ assert.equal(attempts.get('/native'),5); // one forwarded call, no new discovery
+ const slow = (await f.get()).servers[1];
  assert.equal(demo.status, 'ready');
  assert.deepEqual(demo.allowlist, ['echo']);
  assert.ok(demo.tools.some(tool => tool.name === 'echo'));
@@ -625,7 +650,7 @@ test('legacy HTTP+SSE upstream uses encrypted bearer auth and forwards approved 
   assert.deepEqual(await data(reconnected, 'call_tool', { tool_id: 'legacy/ping' }), { via: 'sse' });
 });
 
-test('SSE discovery serves the last good schemas during a failed refresh and recovers in the background', { timeout: 10_000 }, async t => {
+test('SSE discovery keeps cached schemas in both modes and retries only on demand', { timeout: 10_000 }, async t => {
   const f = await fixture(t);
   const agent = await f.bridge();
   const originalSchema = { type: 'object', properties: { place: { type: 'string' } } };
@@ -635,12 +660,6 @@ test('SSE discovery serves the last good schemas during a failed refresh and rec
   const refreshStarted = Promise.withResolvers();
   const finishRefresh = Promise.withResolvers();
   const recoveryStarted = Promise.withResolvers();
-  const retryDelays = [];
-  const retryStaleCatalog = f.app.catalog.retryStaleCatalog;
-  t.mock.method(f.app.catalog, 'retryStaleCatalog', function (id, state, wait) {
-    retryDelays.push(wait);
-    retryStaleCatalog.call(this, id, state, retryDelays.length === 2 ? 0 : wait);
-  });
   const sessions = new Map();
   const upstream = http.createServer(async (req, res) => {
     const url = new URL(req.url, 'http://localhost');
@@ -690,6 +709,10 @@ test('SSE discovery serves the last good schemas during a failed refresh and rec
   const exact = { tool_id: 'maps/lookup' };
   await f.api('servers', 'POST', source, 201);
   assert.deepEqual((await data(agent, 'search_tool', query)).matches[0].inputSchema, originalSchema);
+  const direct = await f.api('profiles','POST',{id:'maps',servers:['maps'],toolMode:'direct'},201);
+  const client = new Client({name:'native',version:'1'});
+  t.after(()=>client.close());
+  await client.connect(httpClient(f.app.url+'/mcp/maps',{Authorization:'Bearer '+direct.token}));
   const catalog = f.app.catalog.states.get(source.id);
   catalog.at = Date.now() - 61_000;
   assert.equal((await data(agent, 'list_mcps', query)).servers[0].status, 'ready');
@@ -707,21 +730,40 @@ test('SSE discovery serves the last good schemas during a failed refresh and rec
   assert.deepEqual((await data(agent, 'search_tool', exact)).matches[0].inputSchema, originalSchema);
   assert.deepEqual((await data(agent, 'list_mcps', query)).servers.map(s => [s.status, s.tool_count]), [['stale', 1]]);
 
-  assert.equal((await call(agent, 'call_tool', exact)).isError, true);
+  assert.deepEqual((await client.listTools()).tools[0].inputSchema,originalSchema);
+  assert.equal((await f.get()).servers[0].directPreview[0].name,'lookup');
+  assert.equal(listAttempts,2);
+  assert.ok(catalog.cooldownUntil - Date.now() > 20_000);
+  // A real call checks the upstream even during discovery backoff. No stale execution.
+  const unavailable = await call(client,'lookup',{});
+  assert.equal(unavailable.isError,true);
+  assert.match(unavailable.content[0].text,/No call was forwarded/);
   assert.equal(invoked, 0);
-  assert.equal(retryDelays.length, 2);
-  assert.ok(retryDelays[0] > 20_000 && retryDelays[0] <= 30_000);
-  assert.ok(retryDelays[1] > 50_000 && retryDelays[1] <= 60_000);
+  assert.equal(listAttempts,3);
+  assert.ok(catalog.cooldownUntil - Date.now() > 50_000);
+  assert.deepEqual((await client.listTools()).tools[0].inputSchema,originalSchema);
+  assert.equal(listAttempts,3);
+  catalog.cooldownUntil = 0;
+  await f.get(); // Admin state reads cannot bring a connection back to life.
+  assert.equal(listAttempts,3);
+  assert.equal(catalog.pending,null);
+  const cached = await client.listTools();
+  assert.deepEqual(cached.tools[0].inputSchema,originalSchema);
   await recoveryStarted.promise;
   await catalog.pending;
   const recovered = await data(agent, 'search_tool', query);
   assert.deepEqual(recovered.matches[0].inputSchema, updatedSchema);
   assert.equal(recovered.stale_servers, undefined);
+  assert.equal(catalog.cooldownUntil,0);
+  assert.deepEqual((await client.listTools()).tools[0].inputSchema,updatedSchema);
+  assert.equal((await call(client,'lookup',{})).content[0].text,'called');
+  assert.equal(invoked,1);
   assert.equal(listAttempts, 4);
 
   await f.api('servers/maps/refresh', 'POST', undefined, 502);
   await f.api('servers/maps', 'PUT', { ...source, allowlist: [] });
   assert.equal((await data(agent, 'search_tool', query)).total, 0);
+  assert.deepEqual((await client.listTools()).tools,[]);
   await f.api('servers/maps', 'PUT', { ...source, enabled: false });
   assert.equal(f.app.catalog.states.has(source.id), false);
   assert.equal(listAttempts, 5);
@@ -853,7 +895,7 @@ test('manual connections and Shelf backup restore with refresh, playground, logs
  await f.api('descriptions','PUT',{search_tool:'Backed-up search description'});
  const backup = await f.api('backup','GET');
  assert.equal(backup.format,'mcp-shelf-backup');
- assert.equal(backup.version,1);
+ assert.equal(backup.version,2);
  assert.equal(JSON.stringify(backup).includes(f.app.config.get().token),false);
  assert.equal(JSON.stringify(backup).includes(access.token),false);
  assert.deepEqual(backup.servers.find(s=>s.id==='demo-manual').allowlist,['echo']);
@@ -1056,7 +1098,7 @@ test('context budgets (serverReminder & search schema cap), configurable log ret
  await f.api('servers', 'POST', demoSource(['echo']), 201);
  await f.api('settings', 'PUT', { logLimit: 2, logDetails: true, idleMinutes: 5 });
  const stAfter = await f.get();
- assert.deepEqual(stAfter.settings, { logLimit: 2, logDetails: true, idleMinutes: 5, strictSchemaDrift: true });
+ assert.deepEqual(stAfter.settings, { logLimit: 2, logDetails: true, idleMinutes: 5 });
 
  await call(c, 'call_tool', {
   tool_id: 'demo/echo',
@@ -1141,7 +1183,7 @@ test('context budgets (serverReminder & search schema cap), configurable log ret
  assert.match(budgeted.schema_budget_note || '', /16 KB/);
 });
 
-test('v0.7.0: access profiles, schema drift lock, MCP 2025-11-25 async tasks, icons metadata, templates, and OAuth 2.1 flow', async t => {
+test('v0.7.0: access profiles, definition notices, MCP 2025-11-25 async tasks, icons metadata, templates, and OAuth 2.1 flow', async t => {
  const f = await fixture(t);
 
  // 1. Built-in templates include free Exa Search
@@ -1253,32 +1295,54 @@ test('v0.7.0: access profiles, schema drift lock, MCP 2025-11-25 async tasks, ic
  const cancelled = await cB.request({ method: 'tasks/cancel', params: { taskId: slowTask.task.taskId } }, CancelTaskResultSchema);
  assert.equal(cancelled.status, 'cancelled');
 
- // 5. Schema drift detection blocks tool until explicitly re-approved
+ // 5. A changed definition is informational in both modes, even during a session.
+ const direct = await f.api('profiles', 'POST', { id: 'native', servers: ['dyn'], toolMode:'direct' }, 201);
+ const native = new Client({name:'native-client', version:'1'});
+ t.after(() => native.close());
+ await native.connect(httpClient(f.app.url + '/mcp/native', { Authorization: 'Bearer ' + direct.token }));
+ assert.equal((await native.listTools()).tools[0].name, 'ping');
+ const ref = { server:'dyn', name:'ping' };
+ const changes = (extra = {}, status = 200) => f.api('tool-changes', 'POST', { ...ref, ...extra }, status);
+ const args = {msg:'hi', extra:true};
  schemaVersion = 2;
  await f.api('servers/dyn/refresh', 'POST');
- const driftedState = await f.get();
- const driftedTool = driftedState.servers.find(s => s.id === 'dyn').tools[0];
- assert.equal(driftedTool.schemaDrifted, true);
- const driftBlocked = await call(cB, 'call_tool', { tool_id: 'dyn/ping', arguments: { msg: 'hi', extra: true } });
- assert.equal(driftBlocked.isError, true);
- assert.match(driftBlocked.content[0].text, /definition .*changed since approval/i);
+ const dyn = (await f.get()).servers.find(s => s.id === 'dyn');
+ assert.equal(dyn.tools[0].definitionChanged, true);
+ assert.deepEqual(dyn.gatewayPreview.map(t => t.name), ['ping']);
+ assert.deepEqual(dyn.directPreview.map(t => t.name), ['ping']);
+ const diff = await changes();
+ assert.equal(diff.incomplete, false);
+ assert.ok(diff.fields.some(f => f.path.join('.') === 'inputSchema.properties.extra' && f.after.type === 'boolean'));
+ assert.ok(diff.fields.some(f => f.path.join('.') === 'inputSchema.properties.delayMs' && !('after' in f)));
+ assert.deepEqual((await native.listTools()).tools[0].inputSchema.required, ['msg','extra']);
+ assert.equal((await call(native,'ping',{ msg:'missing' })).isError, true);
+ assert.deepEqual(await data(native, 'ping', args), {pong:'hi'});
+ const lookup = await data(cB, 'search_tool', {tool_id:'dyn/ping'});
+ assert.equal(lookup.total, 1);
+ assert.ok(!('definitionChanged' in lookup.matches[0]));
+ assert.deepEqual(await data(cB, 'call_tool', {tool_id:'dyn/ping', arguments:args}), {pong:'hi'});
+ await changes({readHash:diff.hash});
+ await changes({},409);
 
- // Re-approve updates locked hash and restores access
- await f.api('servers/dyn', 'PUT', { ...dynClean, allowlist: ['ping'], reapproveTool: 'ping' });
- const afterReapprove = await data(cB, 'call_tool', { tool_id: 'dyn/ping', arguments: { msg: 'hi', extra: true } });
- assert.deepEqual(afterReapprove, { pong: 'hi' });
-
- // A changed description (same inputSchema) is drift too: it is model-facing text.
+ // Description edits preserve access. Stale reads cannot dismiss a later edit.
  schemaVersion = 3;
  await f.api('servers/dyn/refresh', 'POST');
- assert.equal((await f.get()).servers.find(s => s.id === 'dyn').tools[0].schemaDrifted, true);
- assert.equal((await call(cB, 'call_tool', { tool_id: 'dyn/ping', arguments: { msg: 'hi', extra: true } })).isError, true);
+ await changes({readHash:diff.hash},409);
+ const textDiff = await changes();
+ assert.deepEqual(textDiff.fields.map(f => f.path), [['description']]);
+ assert.equal(textDiff.fields[0].before, 'Ping with optional delay');
+ assert.match(textDiff.fields[0].after, /Also send/);
+ assert.deepEqual(await data(native, 'ping', args), {pong:'hi'});
+ assert.deepEqual(await data(cB, 'call_tool', {tool_id:'dyn/ping', arguments:args}), {pong:'hi'});
+ assert.equal(fs.readFileSync(f.app.config.file,'utf8').includes('Ping with optional delay'),false);
+ assert.equal(JSON.stringify(await f.get()).includes('toolSnapshots'), false);
+ await f.api('profiles/native','DELETE');
 
  // Reordered JSON keys with the approved content are not drift.
  schemaVersion = 4;
  await f.api('servers/dyn/refresh', 'POST');
  const reorderedTool = (await f.get()).servers.find(s => s.id === 'dyn').tools[0];
- assert.equal(reorderedTool.schemaDrifted, false);
+ assert.equal(reorderedTool.definitionChanged, false);
  assert.deepEqual(await data(cB, 'call_tool', { tool_id: 'dyn/ping', arguments: { msg: 'hi', extra: true } }), { pong: 'hi' });
 
  // Pre-0.8.17 locks (serialized inputSchema only) upgrade in place while the schema still matches.
@@ -1288,7 +1352,7 @@ test('v0.7.0: access profiles, schema drift lock, MCP 2025-11-25 async tasks, ic
  f.app.config.save({ ...cfgNow, servers: cfgNow.servers.map(s => s.id === 'dyn' ? { ...s, approvedHashes: { ping: legacyLock } } : s) });
  await f.api('servers/dyn/refresh', 'POST');
  assert.equal(f.app.config.get().servers.find(s => s.id === 'dyn').approvedHashes.ping, reorderedTool.schemaHash);
- assert.equal((await f.get()).servers.find(s => s.id === 'dyn').tools[0].schemaDrifted, false);
+ assert.equal((await f.get()).servers.find(s => s.id === 'dyn').tools[0].definitionChanged, false);
 
  // 6. End-to-end OAuth 2.1 + PKCE flow against a local mock OAuth + MCP server
  let issuedToken = 'oauth-access-token-12345';
@@ -1421,4 +1485,242 @@ test('v0.7.0: access profiles, schema drift lock, MCP 2025-11-25 async tasks, ic
 
  await f.api('servers/oauth-srv/oauth/logout', 'POST');
  assert.equal((await f.get()).servers.find(s => s.id === 'oauth-srv').oauthStatus, 'required');
+});
+
+test('batch reads advance only the displayed versions in a single save across connections', async t => {
+ const f = await fixture(t);
+ for (const id of ['first','second']) {
+  const approvedHashes = {echo:'000000000000',add:'111111111111'};
+  await f.api('servers','POST',{...demoSource(['echo','add']),id,approvedHashes},201);
+  await f.api('servers/'+id+'/refresh','POST');
+ }
+ const state = await f.get();
+ const notices = state.servers.flatMap(s => s.tools.filter(t => t.definitionChanged)
+  .map(t => ({tool_id:t.tool_id,hash:t.schemaHash})));
+ assert.equal(notices.length,4);
+ const batch = (items,status=200) => f.api('tool-changes/mark-read','POST',{items},status);
+ const [a,b,c,d] = notices;
+ let writes = 0;
+ const save = f.app.config.save;
+ f.app.config.save = next => {writes++; save(next);};
+ await batch([],400);
+ await batch([a,a],400);
+ await batch([a,{...b,hash:null}],400);
+ assert.equal(writes,0);
+ const items = [a,{...b,hash:'000000000000'},c];
+ assert.deepEqual(await batch(items),{read:[a.tool_id,c.tool_id],skipped:[b.tool_id]});
+ assert.equal(writes,1);
+ assert.deepEqual((await batch(items)).read,[]);
+ assert.equal(writes,1);
+ await f.restart();
+ for (const id of ['first','second']) await f.api('servers/'+id+'/refresh','POST');
+ const after = await f.get();
+ assert.deepEqual(after.servers.flatMap(s => s.tools.filter(t=>t.definitionChanged).map(t=>t.tool_id)),[b.tool_id,d.tool_id]);
+ assert.deepEqual(after.servers.map(s=>s.allowlist),state.servers.map(s=>s.allowlist));
+ assert.deepEqual((await batch([b,d])).read,[b.tool_id,d.tool_id]);
+});
+
+test('mode changes preserve access, route duplicate names and isolate offline connections', async t => {
+ const f = await fixture(t);
+ const source = demoSource(['add','echo']);
+ for (const id of ['first','second','hidden']) await f.api('servers','POST',{...source,id},201);
+ const grants = { first:['echo'], second:['echo','add'], hidden:[] };
+ const {token} = await f.api('profiles','POST',{id:'multi',servers:['second','first'],toolGrants:grants},201);
+ const c = new Client({name:'multi',version:'1'});
+ t.after(() => c.close());
+ await c.connect(httpClient(f.app.url+'/mcp/multi',{Authorization:'Bearer '+token}));
+ const names = async () => (await c.listTools()).tools.map(x => x.name);
+ const change = patch => f.api('profiles/multi','PUT',patch);
+ const initial = f.app.config.get().profiles[0];
+ assert.equal((await data(c,'search_tool',{tool_id:'first/add'})).total,0);
+ await change({toolMode:'direct'});
+ assert.deepEqual(f.app.config.get().profiles[0],{...initial,toolMode:'direct'});
+ assert.deepEqual(await names(),['first__echo','second__add','second__echo']);
+ for (const id of ['first','second']) {
+  assert.equal((await data(c,id+'__echo',{text:id})).echo,id);
+  assert.ok(f.app.catalog.logs.some(l=>l.target === id+'/echo' && l.status === 'ok'));
+ }
+ for (const name of ['first__add','hidden__add','add','second__first__add','call_tool']) {
+  assert.equal((await call(c,name,{a:2,b:3})).isError,true);
+ }
+ const {task} = await c.request({method:'tools/call',params:{name:'second__add',arguments:{a:2,b:3},task:{}}},CreateTaskResultSchema);
+ const result = () => c.request({method:'tasks/result',params:{taskId:task.taskId}},CallToolResultSchema);
+ assert.equal((await result()).structuredContent.sum,5);
+ await change({toolMode:'gateway'});
+ assert.deepEqual(f.app.config.get().profiles[0],initial);
+ assert.deepEqual(await names(),['list_mcps','search_tool','call_tool']);
+ assert.equal((await data(c,'call_tool',{tool_id:'second/add',arguments:{a:2,b:3}})).sum,5);
+ assert.equal((await call(c,'call_tool',{tool_id:'first/add',arguments:{a:2,b:3}})).isError,true);
+ await change({toolMode:'direct',scope:'all'});
+ assert.deepEqual(await names(),['first__echo','second__add','second__echo']);
+ await change({toolGrants:{...grants,second:[]}});
+ await assert.rejects(result(),/Unknown task/);
+ assert.deepEqual(await names(),['first__echo']);
+ assert.equal((await call(c,'second__add',{a:2,b:3})).isError,true);
+ await change({servers:['first','dead'],toolGrants:grants});
+ await f.api('servers','POST',{id:'dead',enabled:true,transport:'http',url:'http://127.0.0.1:1/mcp',allowlist:['echo']},201);
+ assert.deepEqual(await names(),['first__echo']);
+ assert.equal((await data(c,'first__echo',{text:'ok'})).echo,'ok');
+ await change({servers:[]});
+ assert.deepEqual(await names(),[]);
+ assert.equal((await call(c,'first__echo',{text:'no'})).isError,true);
+});
+
+test('direct pagination binds the entire authorized catalog and handles ambiguous aliases', async t => {
+ const f = await fixture(t);
+ const pairs = [['a','b__echo'],['a__b','echo'],['a_', 'echo'],['long','x'.repeat(128)]];
+ const catalog = f.app.catalog;
+ for (const [id,name] of pairs) {
+  await f.api('servers','POST',{...demoSource([name]),id},201);
+  catalog.states.set(id,{status:'ready',at:Date.now(),tools:[{name,description:'x'.repeat(65000),schemaHash:'v1',inputSchema:{type:'object'}}]});
+ }
+ await f.api('profiles','POST',{id:'all',scope:'all',toolMode:'direct'},201);
+ const profile = f.app.config.get().profiles[0];
+ const aliases = (await f.get()).servers.map(s=>s.directPreview[0].qualifiedName);
+ assert.equal(new Set(aliases).size,4);
+ for (const [i,alias] of aliases.entries()) {
+  assert.match(alias,/^[a-zA-Z0-9_.-]{1,64}$/);
+  assert.equal(catalog.directTarget(profile,alias),pairs[i].join('/'));
+ }
+ let cursor, firstCursor;
+ const names = [];
+ do {
+  const page = await catalog.directTools(profile,cursor);
+  names.push(...page.tools.map(t=>t.name));
+  cursor = page.nextCursor;
+  firstCursor ||= cursor;
+ } while (cursor);
+ assert.ok(firstCursor);
+ assert.deepEqual(names,aliases.sort());
+ catalog.states.get('long').tools[0].schemaHash = 'v2';
+ await assert.rejects(catalog.directTools(profile,firstCursor),/stale tool cursor/);
+});
+
+test('direct profile preserves delegated names, validates arguments, scopes tasks and fails closed', async t => {
+ const f = await fixture(t);
+ let calls = 0, revision = 1;
+ const upstream = http.createServer(async (req, res) => {
+  const server = createMcp(() => ({ tools: ['search_tool', 'call_tool', 'hidden'].map(name => ({
+   name, title: 'Native ' + name, description: 'Revision ' + revision,
+   inputSchema: { type: 'object', properties: { key: { type: 'string' } }, required: ['key'] }
+  })) }), ({ name, arguments: args }) => {
+   calls++;
+   return { content: [{ type: 'text', text: name + ':' + args.key }] };
+  });
+  const tr = new StreamableHTTPServerTransport({sessionIdGenerator: undefined, enableJsonResponse: true});
+  await server.connect(tr);
+  res.once('close', () => void server.close());
+  await tr.handleRequest(req, res);
+ });
+ await new Promise(resolve => upstream.listen(0,'127.0.0.1',resolve));
+ t.after(() => { upstream.closeAllConnections(); upstream.close(); });
+ const source = { id:'native', enabled:true, transport:'http', url:'http://127.0.0.1:' + upstream.address().port + '/mcp' };
+ await f.api('servers','POST',source,201);
+ await f.api('servers/native/refresh','POST');
+ await f.api('servers/native','PUT',{ ...source, allowlist:['call_tool','search_tool'] });
+ const profile = await f.api('profiles','POST',{id:'one',servers:['native'],toolMode:'direct'},201);
+ const c = new Client({name:'direct',version:'1'});
+ t.after(() => c.close());
+ await c.connect(httpClient(f.app.url+'/mcp/one',{Authorization:'Bearer '+profile.token}));
+ const list = await c.listTools();
+ assert.deepEqual(list.tools.map(t=>t.name),['call_tool','search_tool']);
+ assert.equal(list.tools[0].title,'Native call_tool');
+ assert.equal((await call(c,'hidden',{key:'x'})).isError,true);
+ assert.equal((await call(c,'call_tool',{tool_id:'native/hidden'})).isError,true);
+ assert.equal(calls,0);
+ assert.equal((await call(c,'search_tool',{key:'q'})).content[0].text,'search_tool:q');
+ assert.equal((await call(c,'call_tool',{key:'x'})).content[0].text,'call_tool:x');
+ const {task} = await c.request({method:'tools/call',params:{name:'call_tool',arguments:{key:'task'},task:{}}},CreateTaskResultSchema);
+ const result = () => c.request({method:'tasks/result',params:{taskId:task.taskId}},CallToolResultSchema);
+ assert.equal((await result()).content[0].text,'call_tool:task');
+ revision++;
+ await f.api('servers/native/refresh','POST');
+ assert.deepEqual((await c.listTools()).tools.map(t=>t.description),['Revision 2','Revision 2']);
+ assert.equal((await call(c,'call_tool',{key:'x'})).content[0].text,'call_tool:x');
+ assert.equal((await result()).content[0].text,'call_tool:task');
+ const change = {server:'native', name:'call_tool'};
+ const before = await f.api('tool-changes','POST',change);
+ assert.equal(before.fields[0].before,'Revision 1');
+ assert.equal(before.fields[0].after,'Revision 2');
+ assert.equal(JSON.stringify(await f.api('backup','GET')).includes('toolSnapshots'),false);
+ const saved = openConfig(f.app.config.dir);
+ assert.equal(saved.openDefinition('native/call_tool', saved.get().toolSnapshots['native/call_tool']).value.description, 'Revision 1');
+ await f.api('servers/native','PUT',{ ...source, allowlist:['search_tool'] });
+ assert.deepEqual((await c.listTools()).tools.map(t=>t.name),['search_tool']);
+ assert.equal((await call(c,'call_tool',{key:'x'})).isError,true);
+ await assert.rejects(result(), /Unknown task/);
+ await f.api('tool-changes','POST',{...change,readHash:before.hash},409);
+ assert.ok(!f.app.config.get().toolSnapshots['native/call_tool']);
+ await f.api('profiles/one','PUT',{toolMode:'gateway'});
+ assert.equal((await c.listTools()).tools.length,3);
+ assert.equal(calls,4);
+});
+
+test('tool grants restrict discovery, exact lookup, calls, task results, backup and both presentation modes', async t => {
+ const f = await fixture(t);
+ await f.api('demo','POST',{},201);
+ const server = (await f.get()).servers[0];
+ await f.api('servers/demo','PUT',{ ...server,allowlist:['echo','add'] });
+ const clients = {};
+ for (const [id, grants] of [['reader',['echo']],['writer',['add']]]) {
+  const profile = await f.api('profiles','POST',{id,scope:'all',toolGrants:{demo:grants}},201);
+  const c = clients[id] = new Client({name:id,version:'1'});
+  t.after(() => c.close());
+  await c.connect(httpClient(f.app.url+'/mcp/'+id,{Authorization:'Bearer '+profile.token}));
+  assert.match(c.getInstructions(),/demo \(1 tool\)/);
+  assert.deepEqual((await data(c,'list_mcps')).servers[0].tools,['demo/'+grants[0]]);
+  assert.deepEqual((await data(c,'search_tool')).matches.map(x=>x.name),grants);
+ }
+ const c = clients.reader;
+ assert.equal((await data(c,'search_tool',{tool_id:'demo/add'})).total,0);
+ const add = {tool_id:'demo/add',arguments:{a:2,b:3}};
+ assert.equal((await call(c,'call_tool',add)).isError,true);
+ assert.equal((await data(clients.writer,'call_tool',add)).sum,5);
+ const taskRequest = a => c.request({method:'tools/call',params:{name:'call_tool',arguments:a,task:{}}},CreateTaskResultSchema);
+ await assert.rejects(taskRequest(add),/not allowed/);
+ const {task} = await taskRequest({tool_id:'demo/echo',arguments:{text:'secret'}});
+ const result = client => client.request({method:'tasks/result',params:{taskId:task.taskId}},CallToolResultSchema);
+ assert.equal((await result(c)).structuredContent.echo,'secret');
+ await assert.rejects(result(clients.writer),/Unknown task/);
+ await assert.rejects(result(await f.bridge()),/Unknown task/);
+ const before = (await f.get()).profiles[0];
+ const expectedAccess = Object.fromEntries(['scope','servers','skillIds','toolMode','toolGrants'].map(k=>[k,before[k]]));
+ await f.api('profiles/reader','PUT',{expectedAccess,toolGrants:{demo:[]}});
+ await f.api('profiles/reader','PUT',{expectedAccess,toolGrants:{}},409);
+ assert.equal((await data(c,'list_mcps')).servers[0].tool_count,0);
+ await assert.rejects(result(c),/Unknown task/);
+ await f.api('profiles/reader','PUT',{toolMode:'direct',servers:['demo']});
+ assert.deepEqual((await c.listTools()).tools,[]);
+ await f.api('profiles/reader','PUT',{toolGrants:{demo:['echo']}});
+ assert.deepEqual((await c.listTools()).tools.map(t=>t.name),['echo']);
+ assert.equal((await call(c,'add',add.arguments)).isError,true);
+ const report = await f.api('profiles/reader/access','GET');
+ assert.deepEqual(report.connections[0].tools,[{name:'add',decision:'excluded'},{name:'echo',decision:'allowed'}]);
+ const backup = await f.api('backup','GET');
+ await f.api('profiles/reader','PUT',{toolGrants:{}});
+ assert.equal((await c.listTools()).tools.length,2);
+ await f.api('restore','POST',backup);
+ assert.deepEqual((await c.listTools()).tools.map(t=>t.name),['echo']);
+ for (const toolGrants of [null,[],{demo:null},{demo:['hidden']},{demo:['a/b']},{ghost:[]}]) {
+  await f.api('profiles/reader','PUT',{toolGrants},400);
+ }
+ await f.api('servers/demo','PUT',{ ...server,allowlist:['add'] });
+ assert.deepEqual((await c.listTools()).tools,[]);
+ await f.api('profiles/reader','PUT',{label:'Still restricted'});
+ assert.deepEqual((await f.get()).profiles[0].toolGrants,{demo:['echo']});
+});
+
+test('config v2 upgrade retains credentials and denies malformed v3 permission data', t => {
+ const dir = fs.mkdtempSync(path.join(os.tmpdir(),'shelf-v2-'));
+ t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+ const config = openConfig(dir);
+ const old = {...config.get(),version:2,profiles:[{id:'p',scope:'selected',servers:[],token:'b'.repeat(64)}]};
+ config.save(old);
+ const upgraded = openConfig(dir);
+ assert.equal(upgraded.get().version,3);
+ assert.equal(upgraded.get().profiles[0].token,old.profiles[0].token);
+ assert.deepEqual(upgraded.get().profiles[0].toolGrants,{});
+ assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir,'config.v2.json'))),old);
+ upgraded.save({...old,version:3});
+ assert.throws(()=>openConfig(dir),/Missing profile tool grants/);
 });

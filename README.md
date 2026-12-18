@@ -7,9 +7,9 @@
 [![Zero Build](https://img.shields.io/badge/ui-zero--build%20ESM-5856d6)](#)
 [![i18n](https://img.shields.io/badge/i18n-en%20%7C%20zh--CN-2b644d)](#internationalization)
 
-**Configure MCP servers once. Share them across every AI agent — locally or self-hosted.**
+**Share MCP tools and Agent Skills across your agents. Control what each one can use.**
 
-MCP Shelf is a lightweight, zero-build Model Context Protocol (MCP) gateway and web workbench. Instead of duplicating upstream MCP configs across Grok Build, Codex, Claude Code, and Google Antigravity — or bloating every session with dozens of massive JSON tool schemas — each client registers **only MCP Shelf**.
+MCP Shelf is a lightweight, zero-build MCP gateway and workbench. Run it locally or host it yourself. Give each project a profile with its own endpoint, approved tools and reviewed Skills. Clients can discover tools through the gateway or use a direct profile to list the permitted tools across connections.
 
 > [!TIP]
 > **AI agents start here.** Every workbench action is also a `mcp-shelf` CLI command with `--json` output: deploy, add connections, approve tools, scope access profiles, connect clients, export and import. Run `mcp-shelf help --json` for the machine-readable manifest, or jump to [CLI for AI agents](#cli-for-ai-agents).
@@ -24,6 +24,7 @@ MCP Shelf is a lightweight, zero-build Model Context Protocol (MCP) gateway and 
 | Context window bloat | All upstream JSON schemas dumped into every turn | **Compact server summary + on-demand search** via 3 gateway meta-tools |
 | "Blind" search gateways | Models don't know which servers exist unless prompted | **Auto-injected server summary** in MCP `initialize.instructions` and meta-tool descriptions |
 | Security & governance | Upstream tools exposed all-or-nothing | **Deny-by-default allowlist**, Ajv schema validation, live playground, and activity log |
+| Skill distribution | Manually copy instructions and supporting files | Review changes, publish to selected profiles and roll back offline |
 | Cross-device access | Tied to one machine | **Local & Remote modes** — run on loopback or deploy via Docker behind Caddy / NPM |
 | Automation | Click through every client's settings by hand | **AI-native CLI** — agents deploy, configure, approve and back up Shelf from a shell |
 
@@ -33,7 +34,9 @@ MCP Shelf is a lightweight, zero-build Model Context Protocol (MCP) gateway and 
 
 [Tool discovery and access checks](docs/architecture/catalog.en.png) · [OAuth trust boundaries](docs/architecture/oauth.en.png) · [D2 sources](docs/architecture)
 
-## How It Works (3 Meta-Tools)
+## Gateway mode (default)
+
+A [direct profile](docs/access.md) can expose tools from multiple connections together. [Skills](docs/skills.md) are assigned separately in either mode.
 
 | Meta-Tool | Purpose |
 |---|---|
@@ -45,7 +48,9 @@ Clients can receive `notifications/tools/list_changed` on the authenticated SSE 
 
 The summary previews up to 20 connections, switching to a compact list of server IDs when the descriptions exceed its character budget. Use `list_mcps` with `next_offset` to page through the full catalog.
 
-At startup, Shelf reads enabled connections with saved tool approvals in the background. Failed reads are retried up to three times after waits of 5, 15, and 30 seconds. The workbench shows approved tools as their upstream catalogs become available.
+Shelf reads each enabled connection with approved tools once at startup. If that fails, the first relevant discovery or call can try again immediately. There are no scheduled discovery retries. Further failures gate discovery requests for 30, 60, 120 and then 300 seconds. Concurrent requests share a single refresh.
+
+Gateway and Direct share a 60-second in-memory directory. Discovery can return the last complete directory while refreshing it on demand. A call targets only its own connection, bypasses discovery backoff and requires a live client, fresh schema and current approval. Shelf never caches results or automatically replays a failed call.
 
 ## Quick Start
 
@@ -68,6 +73,10 @@ Open the [local workbench](http://127.0.0.1:8787) and set up your first connecti
 1. In **Connections**, choose a preset under **Templates**, use **Add Connection**, or paste JSON containing `mcpServers` with **Import JSON**. For a legacy SSE upstream, choose **Legacy HTTP+SSE** or use `"type": "sse"` in the JSON.
 2. Click **Fetch Tools** to test the connection. Review and approve the tools you want to expose in **Tool Catalog**.
 3. Open **Connect Agents**, copy the **Streamable HTTP** URL into your client, and sign in with OAuth 2.1 or set a Bearer token. Access profiles have their own URLs and credentials.
+
+See [integration examples](docs/integrations/README.md) for step-by-step setup and verification.
+
+**Direct mode** uses the same profile permissions as Gateway. One selected connection keeps original names. Multiple connections or **All** use names such as `parallel__web_search`. In **Connect Agents**, create a profile and choose **Direct**, or run `mcp-shelf profile add native --server exa --server parallel --tool-mode direct`. Use the profile URL. A delegated call tool can exercise the permissions of its upstream account. Review that account before approval.
 
 An upstream URL can include public query options such as `?bouquet=ptc`. Configure credentials separately under **Authentication**. Changing the query string resets tool approvals for that connection.
 
@@ -118,7 +127,7 @@ See [deploy/Caddyfile.example](deploy/Caddyfile.example) for a 5-line automatic 
 
 ## CLI for AI agents
 
-MCP Shelf ships a first-class CLI, so anything a person can do in the workbench an agent can do from a shell. Admin commands call the same REST API as the workbench, which keeps approval locks, drift protection and `tools/list_changed` notifications identical.
+MCP Shelf ships a first-class CLI, so anything a person can do in the workbench an agent can do from a shell. Admin commands call the same REST API as the workbench, which keeps tool permissions, definition notices and `tools/list_changed` notifications identical.
 
 ```sh
 npm link                      # once, from the repo: puts `mcp-shelf` on PATH
@@ -194,13 +203,17 @@ docker exec mcp-shelf node src/main.mjs doctor    # or run the CLI inside the co
 | Run & deploy | `start`, `stop`, `serve`, `status`, `doctor`, `deploy docker` |
 | Remote sign-in | `login`, `logout` |
 | Connections | `server list`, `server get`, `server add`, `server update`, `server enable`, `server disable`, `server remove`, `server refresh`, `server oauth`, `server oauth-reset`, `templates` |
-| Tools | `tool list`, `tool get`, `tool approve`, `tool revoke`, `tool reapprove`, `tool describe`, `tool call` |
-| Access profiles | `profile list`, `profile add`, `profile update`, `profile remove`, `profile token`, `profile rotate` |
+| Tools | `tool list`, `tool get`, `tool approve`, `tool revoke`, `tool mark-read`, `tool describe`, `tool call` |
+| Access profiles | `profile list`, `profile access`, `profile add`, `profile update`, `profile remove`, `profile token`, `profile rotate` |
 | Connect agents | `connect`, `stdio`, `token show`, `token rotate` |
 | Backup | `export`, `import`, `restore` |
 | Admin | `settings get`, `settings set`, `meta get`, `meta set`, `meta reset`, `logs`, `logs clear`, `tasks`, `tasks cancel`, `config` |
 
 Full reference with every option: [docs/cli.md](docs/cli.md). It is generated by `mcp-shelf help --markdown`, and the test suite fails if it falls out of date.
+
+## Skills
+
+[Distribute static Skills](docs/skills.md) from skills.sh, public GitHub, a folder on your device, a read-only server directory or an HTTP upstream. Approve trusted versions in the catalog and assign them to a profile. Clients need MCP `2026-07-28` and the Skills extension.
 
 ## Backup and restore
 
@@ -208,13 +221,11 @@ Use **Download Backup** in **Connections** to save Shelf connections, tool appro
 
 ## Access profiles and upgrades
 
-Choose **All enabled connections** or **Selected connections** for each access profile. An empty selection grants no connection access. Upgrading from v0.8.5 or earlier keeps the existing scope and credentials for each legacy profile and snapshots the original config to `config.v1.json` with mode `0600`.
+Choose the connections and [tool rules](docs/access.md) for each profile. Inherit global approvals, select specific tools, or deny every tool on a connection while keeping its assigned Skills. Run `mcp-shelf profile access <id>` to explain current access.
 
-For OAuth on `/mcp/<profile>`, use that endpoint's full URL as the resource. The consent page binds the grant to the access profile in the URL.
+For OAuth on `/mcp/<profile>`, use the full endpoint URL as the resource. The consent page binds the grant to that profile.
 
-Older releases reject the new config format at startup. To roll back, stop the gateway, save a copy of the current config, and review the snapshot for permissions or credentials revoked since the upgrade before restoring it as `config.json`. Start the old version with the restored config. Any changes made after the snapshot need to be reapplied.
-
-When rolling back to v0.8.9 or earlier, use a configuration saved before you added upstream URLs with query strings.
+On first launch, Shelf upgrades configuration v1 or v2 to v3, preserving tokens and connection scope. A private snapshot stays beside the config as `config.v1.json` or `config.v2.json`. Keep the data directory private. Backups now require format v2. Export a fresh backup after upgrading. Restoring clears Skill approvals and assignments.
 
 ## Internationalization
 
@@ -225,7 +236,7 @@ The web workbench ships with built-in, zero-dependency i18n (**English** default
 - Shelf stores local configuration at `~/.config/mcp-shelf/config.json` (mode `0600`). Environment credentials are referenced by name through `envKeys` and `bearerEnv`. Private endpoint URLs and pasted Bearer tokens are encrypted. Shelf stores OAuth tokens separately from configuration backups.
 - Local mode binds strictly to `127.0.0.1` with `Host`, `Origin`, `Sec-Fetch-Site`, and CSRF checks.
 - Newly discovered tools are blocked by default. Changing an upstream command, URL, or credential setting automatically resets approvals.
-- Approving a tool locks a fingerprint of its full definition: input and output schemas, title, description, and annotations. With strict drift protection on, any later change blocks the tool until you re-approve it.
+- A tool keeps its approval under the same connection and name, including when upstream behavior changes. **Tool Catalog → View changes** compares definitions. Revoke access if you no longer trust the tool. New names require approval.
 - Encryption at rest protects `config.json` and downloaded backups. The encryption key, upstream OAuth tokens, and session state live in the `oauth/` folder of the data directory with mode `0600`. Anyone who can read that folder as the Shelf user can use these credentials.
 - Request body limit 1 MiB, upstream output limit 512 KB, discovery timeout 12s, tool call timeout 30s, no automatic write retries.
 

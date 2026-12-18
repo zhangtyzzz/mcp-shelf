@@ -52,7 +52,9 @@ const freePort = () =>
     });
   });
 
-test('CLI drives every workbench action against a local gateway', { timeout: 60_000 }, async (t) => {
+// This end-to-end case starts dozens of Node processes. Hosted Intel Macs can
+// take over a minute for the full set, even when each request is fast.
+test('CLI drives every workbench action against a local gateway', { timeout: 180_000 }, async (t) => {
   const dir = tmp('shelf-cli-local-');
   const home = tmp('shelf-cli-home-');
   const app = await launch({ dir, port: 0 });
@@ -85,13 +87,13 @@ test('CLI drives every workbench action against a local gateway', { timeout: 60_
   assert.equal(dup.code, 1);
   assert.match(dup.err, /already exists/);
 
-  // Approve by ID and by annotation; definition hashes are locked like the workbench
+  // Approve by ID and by annotation; definitions are tracked like the workbench
   assert.equal((await run(['tool', 'approve', 'demo/echo'])).code, 0);
   const missing = await run(['tool', 'approve', 'demo/nope']);
   assert.equal(missing.code, 1);
   assert.match(missing.err, /Not discovered/);
   const ro = (await run(['tool', 'approve', '--server', 'demo', '--read-only', '--json'])).json();
-  assert.deepEqual(ro, { approved: ['demo/add'], alreadyApproved: ['demo/echo'], drifted: [] });
+  assert.deepEqual(ro, { approved: ['demo/add'], alreadyApproved: ['demo/echo'], changed: [] });
   const saved = app.config.get().servers.find((s) => s.id === 'demo');
   assert.deepEqual([...saved.allowlist].sort(), ['add', 'echo']);
   assert.match(saved.approvedHashes.echo, /^[0-9a-f]{12}$/);
@@ -101,7 +103,31 @@ test('CLI drives every workbench action against a local gateway', { timeout: 60_
   assert.deepEqual(tools.map((x) => x.tool_id).sort(), ['demo/add', 'demo/echo']);
   const tool = (await run(['tool', 'get', 'demo/echo', '--json'])).json();
   assert.equal(tool.inputSchema.required[0], 'text');
-  assert.equal(tool.lockedHash, saved.approvedHashes.echo);
+  assert.equal(tool.baselineHash, saved.approvedHashes.echo);
+
+  // Hash-only installations retain grants and can clear notices independently.
+  const old = app.config.get();
+  app.config.save({ ...old, toolSnapshots:{}, servers:[{ ...saved,
+    approvedHashes:{ ...saved.approvedHashes, echo:'000000000000' } }] });
+  await run(['server','refresh','demo']);
+  const changed = (await run(['tool','list','--state','changed','--json'])).json();
+  assert.deepEqual(changed.map(t => [t.name,t.state]), [['echo','approved']]);
+  const notice = (await run(['tool','get','demo/echo','--json'])).json().changes;
+  assert.equal(notice.incomplete,true);
+  assert.deepEqual(notice.fields,[]);
+  assert.deepEqual(notice.current.inputSchema,tool.inputSchema);
+  assert.deepEqual((await run(['tool','mark-read','demo/echo','--json'])).json().read,['demo/echo']);
+  assert.deepEqual((await run(['tool','list','--state','changed','--json'])).json(),[]);
+  assert.deepEqual(app.config.get().servers[0].allowlist,saved.allowlist);
+
+  const current = app.config.get();
+  app.config.save({ ...current, servers:[{ ...current.servers[0],
+    approvedHashes:{echo:'000000000000',add:'111111111111'} }] });
+  assert.equal((await run(['tool','mark-read','--all','demo/add'])).code,2);
+  assert.equal((await run(['tool','mark-read'])).code,2);
+  const bulk = (await run(['tool','mark-read','--all','--server','demo','--json'])).json();
+  assert.deepEqual(bulk.read.sort(),['demo/add','demo/echo']);
+  assert.deepEqual((await run(['tool','mark-read','--all','--json'])).json().read,[]);
 
   // Playground call and description override
   const call = (await run(['tool', 'call', 'demo/add', '--args', '{"a":2,"b":3}', '--json'])).json();
@@ -141,6 +167,16 @@ test('CLI drives every workbench action against a local gateway', { timeout: 60_
   assert.match(prof.token, /^[0-9a-f]{64}$/);
   assert.equal(prof.endpoint, app.url + '/mcp/laptop');
   assert.deepEqual(prof.servers, ['demo']);
+  assert.equal(prof.toolMode, 'gateway');
+  const grant = async (...opts) => (await run(['profile','update','laptop',...opts,'--json'])).json();
+  assert.deepEqual((await grant('--only-tool','demo/echo')).toolGrants,{demo:['echo']});
+  const accessReport = (await run(['profile','access','laptop','--json'])).json();
+  assert.equal(accessReport.connections[0].tools.find(t => t.name === 'add').decision,'excluded');
+  assert.deepEqual((await grant('--no-tools','demo')).toolGrants,{demo:[]});
+  assert.deepEqual((await grant('--inherit-tools','demo')).toolGrants,{});
+  const direct = (await run(['profile', 'update', 'laptop', '--tool-mode', 'direct', '--json'])).json();
+  assert.equal(direct.toolMode, 'direct');
+  await run(['profile', 'update', 'laptop', '--tool-mode', 'gateway']);
   const unknownSrv = await run(['profile', 'add', 'x', '--server', 'ghost']);
   assert.equal(unknownSrv.code, 2);
   assert.equal((await run(['profile', 'token', 'laptop'])).out.trim(), prof.token);
@@ -404,4 +440,40 @@ test('CLI help: manifest covers every command and docs/cli.md is up to date', as
   const markdown = (await cli(['help', '--markdown'])).out;
   const docs = fs.readFileSync(new URL('../docs/cli.md', import.meta.url), 'utf8');
   assert.equal(docs, markdown, 'Regenerate with: node src/main.mjs help --markdown > docs/cli.md');
+});
+
+test('CLI reviews and assigns a versioned local Skill', async t => {
+  const dir = tmp('shelf-cli-skills-');
+  const skillsRoot = path.join(dir, 'fixtures');
+  fs.mkdirSync(path.join(skillsRoot,'review'), {recursive:true});
+  fs.writeFileSync(path.join(skillsRoot,'review','SKILL.md'),'---\nname: review\ndescription: Review docs\n---\n');
+  const app = await launch({dir,port:0,skillsRoot});
+  t.after(async()=>{await app.close(); fs.rmSync(dir,{recursive:true,force:true});});
+  const run = async (...args) => {
+    const result = await cli([...args,'--json'], {env:{MCP_SHELF_URL:app.url, MCP_SHELF_HOME:dir}});
+    assert.equal(result.code,0,result.err);
+    return result.json();
+  };
+  const {skills:[{id}]} = await run('skill','refresh');
+  const {version} = await run('skill','inspect',id);
+  await run('skill','approve',id,'--manifest-version',version);
+  const pr = await run('profile','add','reader','--skill',id);
+  assert.deepEqual(pr.skillIds,[id]);
+  assert.deepEqual((await run('profile','update','reader','--clear-skills')).skillIds,[]);
+  const folder = path.join(skillsRoot,'review');
+  const first = await run('skill','preview','--folder',folder);
+  const copy = await run('skill','import','--manifest-version',first.version);
+  await run('skill','approve',copy.id,'--manifest-version',first.version);
+  fs.writeFileSync(path.join(folder,'extra.txt'),'changes');
+  const change = await run('skill','preview','--folder',folder);
+  assert.equal(change.update.files[0].path,'extra.txt');
+  await run('skill','apply',copy.id,'--manifest-version',change.version,'--expected',change.update.expected);
+  const previous = await run('skill','preview',copy.id,'--target',first.version);
+  assert.equal(previous.update.files[0].status,'removed');
+  assert.deepEqual((await run('skill','check')).results,[]);
+  assert.equal((await run('skill','schedule','off')).enabled,false);
+  await run('skill','revoke',copy.id);
+  await run('skill','remove',copy.id,'--yes');
+  await run('skill','revoke',id);
+  assert.equal((await run('skill','list')).skills[0].state,'pending');
 });

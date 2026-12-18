@@ -115,7 +115,7 @@ function sessionCookieFrom(res) {
 
 /**
  * Thin client for the MCP Shelf admin REST API. Every CLI mutation goes through the
- * same endpoints as the web workbench, so approval locks, cache invalidation, OAuth
+ * same endpoints as the web workbench, so approval rules, cache invalidation, OAuth
  * revocation and tools/list_changed notifications stay in one place (src/server.mjs).
  */
 export class AdminClient {

@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync, spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
+import { accessRules } from './access.mjs';
 import { parseArgs } from 'node:util';
 import {
   APP_VERSION,
@@ -119,7 +120,7 @@ const yesNo = (b) => (b ? 'yes' : 'no');
 // Domain helpers (shape of /api/state)
 // ---------------------------------------------------------------------------
 
-const RUNTIME_FIELDS = ['tools', 'status', 'error', 'missingEnvKeys', 'oauthStatus', 'bearerTokenStored', 'headerFields'];
+const RUNTIME_FIELDS = ['tools', 'directPreview', 'gatewayPreview', 'status', 'error', 'missingEnvKeys', 'oauthStatus', 'bearerTokenStored', 'headerFields'];
 
 /** The editable part of a connection snapshot, as the workbench sends it back on save. */
 function editable(s) {
@@ -134,7 +135,8 @@ function toolsOf(s) {
     server_id: s.id,
     name: t.name,
     ...(t.title ? { title: t.title } : {}),
-    state: !s.allowlist.includes(t.name) ? 'pending' : t.schemaDrifted ? 'drifted' : 'approved',
+    state: s.allowlist.includes(t.name) ? 'approved' : 'pending',
+    definitionChanged: !!t.definitionChanged,
     readOnly: t.annotations?.readOnlyHint === true,
     description: t.description || ''
   }));
@@ -169,7 +171,7 @@ function serverSummary(s) {
     ...(s.privateUrl ? { privateUrl: true } : {}),
     oauthStatus: s.oauthStatus || null,
     missingEnvKeys: s.missingEnvKeys || [],
-    tools: { discovered: (s.tools || []).length, approved: count('approved'), pending: count('pending'), drifted: count('drifted') }
+    tools: { discovered: (s.tools || []).length, approved: count('approved'), pending: count('pending'), changed: tools.filter(t => t.definitionChanged).length }
   };
 }
 
@@ -178,7 +180,7 @@ function serverNotes(sum) {
   if (sum.authMode === 'oauth' && sum.oauthStatus !== 'connected') notes.push('oauth sign-in required');
   if (sum.missingEnvKeys.length) notes.push('missing env: ' + sum.missingEnvKeys.join(','));
   if (Object.values(sum.headerFields ?? {}).includes(false)) notes.push('custom header value required');
-  if (sum.tools.drifted) notes.push(`${sum.tools.drifted} drifted`);
+  if (sum.tools.changed) notes.push(`${sum.tools.changed} changed`);
   if (sum.error) notes.push(truncate(sum.error, 60));
   return notes.join('; ');
 }
@@ -203,11 +205,42 @@ async function findProfile(client, id) {
 
 const profileEndpoint = (st, id) => (id ? `${st.remoteEndpoint}/${id}` : st.remoteEndpoint);
 
+const grantOptions = {
+  'only-tool': { type: 'string', multiple: true, value: 'SERVER/TOOL', desc: 'Replace the selection for each named connection with these approved tools.' },
+  'no-tools': { type: 'string', multiple: true, value: 'SERVER', desc: 'Deny all tools on this connection. Assigned Skills remain independent.' }
+};
+
+function editGrants(values, initial = {}) {
+  const grants = new Map(Object.entries(initial));
+  const changes = new Map();
+  for (const id of values['only-tool'] || []) {
+    const [server, name] = splitToolId(id);
+    if (!changes.has(server)) changes.set(server, []);
+    changes.get(server).push(name);
+  }
+  for (const key of ['no-tools', 'inherit-tools']) {
+    for (const id of values[key] || []) {
+      checkId(id);
+      if (changes.has(id)) throw usageError('Choose one tool rule per connection.');
+      changes.set(id, key === 'no-tools' ? [] : null);
+    }
+  }
+  if (!changes.size) return undefined;
+  for (const [id, names] of changes) {
+    if (names === null) grants.delete(id);
+    else grants.set(id, names);
+  }
+  return Object.fromEntries(grants);
+}
+
 function profileSummary(st, p) {
   return {
     id: p.id,
     label: p.label,
     description: p.description,
+    toolGrants: p.toolGrants,
+    skillIds: p.skillIds,
+    toolMode: p.toolMode,
     scope: p.scope,
     servers: p.servers,
     endpoint: profileEndpoint(st, p.id)
@@ -437,7 +470,7 @@ function connectionNext(sum) {
   if (sum.authMode === 'oauth' && sum.oauthStatus !== 'connected') steps.push(`${BIN} server oauth ${sum.id} --open --wait`);
   if (sum.missingEnvKeys.length) steps.push(`Export ${sum.missingEnvKeys.join(', ')} in the Shelf server environment, then ${BIN} server refresh ${sum.id}`);
   if (sum.tools.pending) steps.push(`${BIN} tool list --server ${sum.id} --state pending`, `${BIN} tool approve --server ${sum.id} --all   (or --read-only, or name tool IDs)`);
-  if (sum.tools.drifted) steps.push(`${BIN} tool list --server ${sum.id} --state drifted   then ${BIN} tool reapprove <tool_id>`);
+  if (sum.tools.changed) steps.push(`${BIN} tool list --server ${sum.id} --state changed   then ${BIN} tool get <tool_id>`);
   if (sum.error && !steps.length) steps.push(`${BIN} server refresh ${sum.id}`);
   return steps;
 }
@@ -453,7 +486,7 @@ function describeServer(sum, tools) {
     sum.toolTimeoutSeconds ? `  timeout:   ${sum.toolTimeoutSeconds}s` : null,
     sum.missingEnvKeys.length ? `  missing env: ${sum.missingEnvKeys.join(', ')}` : null,
     sum.error ? `  error: ${sum.error}` : null,
-    `  tools: ${sum.tools.discovered} discovered · ${sum.tools.approved} approved · ${sum.tools.pending} pending · ${sum.tools.drifted} drifted`,
+    `  tools: ${sum.tools.discovered} discovered · ${sum.tools.approved} approved · ${sum.tools.pending} pending · ${sum.tools.changed} changed`,
     tools?.length ? ['', toolTable(tools)] : null,
     nextBlock(connectionNext(sum))
   );
@@ -462,7 +495,7 @@ function describeServer(sum, tools) {
 const toolTable = (rows) =>
   table(rows, [
     ['TOOL_ID', (t) => t.tool_id],
-    ['STATE', (t) => t.state + (t.offline ? '*' : '')],
+    ['STATE', (t) => t.state + (t.offline ? '*' : t.definitionChanged ? ' (changed)' : '')],
     ['RO', (t) => (t.readOnly ? 'ro' : '')],
     ['DESCRIPTION', (t) => truncate(t.description, 70)]
   ]);
@@ -490,7 +523,7 @@ async function selectTools(ctx, { needAll }) {
   for (const [sid, names] of groups) {
     let s = await findServer(client, sid);
     if (needAll && !(s.tools || []).length && s.enabled) {
-      // Approving needs a discovered definition to lock; fetch it once.
+      // Discover the current definition to start tracking changes.
       const refreshError = await refreshQuietly(client, sid);
       s = await findServer(client, sid, { fresh: true });
       if (refreshError) s = { ...s, error: s.error || refreshError };
@@ -569,6 +602,7 @@ const GROUPS = [
   ['auth', 'Remote sign-in'],
   ['servers', 'Connections (upstream MCP servers)'],
   ['tools', 'Tool permissions & testing'],
+  ['skills', 'Skill distribution'],
   ['profiles', 'Access profiles (scoped endpoints & tokens)'],
   ['agents', 'Connect agents'],
   ['backup', 'Import, export & restore'],
@@ -797,7 +831,7 @@ export const COMMANDS = [
           tools: {
             approved: sums.reduce((n, s) => n + s.tools.approved, 0),
             pending: sums.reduce((n, s) => n + s.tools.pending, 0),
-            drifted: sums.reduce((n, s) => n + s.tools.drifted, 0)
+            changed: sums.reduce((n, s) => n + s.tools.changed, 0)
           },
           profiles: (st.profiles || []).length
         });
@@ -814,7 +848,7 @@ export const COMMANDS = [
             : [
                 `MCP endpoint: ${data.endpoint}`,
                 `Connections: ${data.connections.total} (${data.connections.enabled} enabled, ${data.connections.ready} ready, ${data.connections.failing} failing)`,
-                `Tools: ${data.tools.approved} approved, ${data.tools.pending} pending, ${data.tools.drifted} drifted`,
+                `Tools: ${data.tools.approved} approved, ${data.tools.pending} pending, ${data.tools.changed} changed`,
                 `Access profiles: ${data.profiles}`
               ]
         )
@@ -864,13 +898,13 @@ export const COMMANDS = [
         const oauthPending = sum.authMode === 'oauth' && sum.oauthStatus !== 'connected';
         if (s.status === 'error' && !oauthPending) add('error', c, `Upstream error: ${s.error || 'unknown'}`, `${BIN} server refresh ${s.id}`);
         else if (s.status === 'stale') add('warn', c, `Serving a cached catalog: ${s.error || 'refresh failed'}`, `${BIN} server refresh ${s.id}`);
-        if (sum.tools.drifted) add('warn', c, `${sum.tools.drifted} approved tool(s) changed definition and are blocked`, `${BIN} tool list --server ${s.id} --state drifted`);
+        if (sum.tools.changed) add('warn', c, `${sum.tools.changed} approved tool(s) have new definitions and retain access`, `${BIN} tool list --server ${s.id} --state changed`);
         if (sum.tools.pending) add('info', c, `${sum.tools.pending} discovered tool(s) awaiting approval`, `${BIN} tool list --server ${s.id} --state pending`);
         if (!s.allowlist.length && s.status === 'ready') add('warn', c, 'Connected but no tools approved; agents see nothing from it', `${BIN} tool approve --server ${s.id} --read-only`);
         if (!checks.some((x) => x.check === c && x.level !== 'info')) add('ok', c, `${s.status}, ${sum.tools.approved} tool(s) approved`);
       }
       for (const p of st.profiles || []) {
-        if (p.scope === 'selected' && !p.servers.length) add('warn', `profile:${p.id}`, 'Selected scope with no connections grants nothing', `${BIN} profile update ${p.id} --add-server <id>`);
+        if (p.scope === 'selected' && !p.servers.length && !p.skillIds?.length) add('warn', `profile:${p.id}`, 'Selected scope with no connections grants nothing', `${BIN} profile update ${p.id} --add-server <id>`);
       }
       return doctorResult(checks);
     }
@@ -1324,25 +1358,25 @@ export const COMMANDS = [
   {
     name: 'tool list',
     group: 'tools',
-    summary: 'List upstream tools with their approval state (approved, pending, drifted).',
+    summary: 'List approvals. The changed filter is a subset of approved tools.',
     details: 'State "approved*" means approved but not currently discovered (upstream offline or disabled).',
     options: {
       server: { type: 'string', value: 'ID', desc: 'Only this connection.' },
-      state: { type: 'string', value: 'STATE', desc: 'approved | pending | drifted | all (default all).' },
+      state: { type: 'string', value: 'STATE', desc: 'approved | pending | changed | all (default all).' },
       query: { type: 'string', short: 'q', value: 'TEXT', desc: 'Case-insensitive filter on tool ID and description.' }
     },
     examples: [`${BIN} tool list --state pending`, `${BIN} tool list --server github -q issue`],
     async run(ctx) {
       const v = ctx.values;
       const state = v.state || 'all';
-      if (!['approved', 'pending', 'drifted', 'all'].includes(state)) throw usageError('--state must be approved, pending, drifted or all.');
+      if (!['approved', 'pending', 'changed', 'all'].includes(state)) throw usageError('--state must be approved, pending, changed or all.');
       const st = await ctx.client().state();
       if (v.server) await findServer(ctx.client(), v.server);
       const q = (v.query || '').toLowerCase();
       const rows = st.servers
         .filter((s) => !v.server || s.id === v.server)
         .flatMap(toolsOf)
-        .filter((t) => state === 'all' || t.state === state)
+        .filter((t) => state === 'all' || t.state === state || (state === 'changed' && t.definitionChanged))
         .filter((t) => !q || t.tool_id.toLowerCase().includes(q) || t.description.toLowerCase().includes(q));
       return { data: rows, text: rows.length ? toolTable(rows) : 'No matching tools.' };
     }
@@ -1350,7 +1384,7 @@ export const COMMANDS = [
   {
     name: 'tool get',
     group: 'tools',
-    summary: 'Show one tool: description, annotations, input/output schema and approval lock.',
+    summary: 'Show one tool: description, annotations, input/output schema and pending definition changes.',
     args: [{ name: 'tool_id', required: true }],
     examples: [`${BIN} tool get exa/web_search_exa`],
     async run(ctx) {
@@ -1359,13 +1393,16 @@ export const COMMANDS = [
       const t = (s.tools || []).find((x) => x.name === name);
       if (!t) throw new CliError(`Tool ${ctx.positionals[0]} is not in the discovered catalog.`, { status: 404, hint: `Run \`${BIN} server refresh ${sid}\`.` });
       const row = toolsOf(s).find((x) => x.name === name);
-      const data = { ...t, state: row.state, lockedHash: s.approvedHashes?.[name] || null, override: s.overrides?.[name] || null };
+      const changes = t.definitionChanged
+        ? await ctx.client().api('POST', 'tool-changes', { server: sid, name }) : undefined;
+      const data = { ...t, changes, state: row.state, baselineHash: s.approvedHashes?.[name] || null, override: s.overrides?.[name] || null };
       return {
         data,
         text: lines(
           `${t.tool_id}${t.title ? ` — ${t.title}` : ''}   [${row.state}${row.readOnly ? ', read-only' : ''}]`,
           '',
           t.description,
+          changes ? ['Definition changes (access retained)', JSON.stringify(changes, null, 2)] : null,
           '',
           'inputSchema:',
           JSON.stringify(t.inputSchema ?? {}, null, 2),
@@ -1378,7 +1415,7 @@ export const COMMANDS = [
   {
     name: 'tool approve',
     group: 'tools',
-    summary: 'Approve tools so agents can find and call them; locks each full tool definition.',
+    summary: 'Approve tools by name. Later definition changes keep their permissions.',
     usage: '(<tool_id>... | --server ID (--all | --read-only)) [options]',
     args: [{ name: 'tool_id', variadic: true }],
     options: {
@@ -1414,14 +1451,14 @@ export const COMMANDS = [
           approved.push(...fresh.map((n) => `${s.id}/${n}`));
         }
       }
-      const drifted = groups.flatMap(({ s }) => toolsOf(s).filter((t) => t.state === 'drifted').map((t) => t.tool_id)).filter((id) => unchanged.includes(id));
+      const changed = groups.flatMap(({ s }) => toolsOf(s).filter((t) => t.definitionChanged).map((t) => t.tool_id)).filter((id) => unchanged.includes(id));
       return {
-        data: { approved, alreadyApproved: unchanged, drifted, ...(drifted.length ? { next: drifted.map((id) => `${BIN} tool reapprove ${id}`) } : {}) },
+        data: { approved, alreadyApproved: unchanged, changed, ...(changed.length ? { next: changed.map((id) => `${BIN} tool get ${id}`) } : {}) },
         text: lines(
           approved.length ? `Approved ${approved.length} tool(s):` : 'No new tools approved.',
           approved.map((x) => '  + ' + x),
           unchanged.length ? `Already approved: ${unchanged.join(', ')}` : null,
-          drifted.length ? [`Changed since approval (blocked): ${drifted.join(', ')}`, ...nextBlock(drifted.map((id) => `${BIN} tool reapprove ${id}`))] : null
+          changed.length ? [`Changed (access retained): ${changed.join(', ')}`, ...nextBlock(changed.map((id) => `${BIN} tool get ${id}`))] : null
         )
       };
     }
@@ -1451,22 +1488,36 @@ export const COMMANDS = [
     }
   },
   {
-    name: 'tool reapprove',
+    name: 'tool mark-read',
     group: 'tools',
-    summary: 'Accept the changed definition of a drifted tool and lock the new version.',
-    args: [{ name: 'tool_id', required: true, variadic: true }],
-    examples: [`${BIN} tool reapprove github/create_issue`],
+    summary: 'Mark selected or all definition changes as read for all administrators. Permissions stay unchanged.',
+    usage: '(<tool_id>... | --all [--server ID])',
+    args: [{ name: 'tool_id', variadic: true }],
+    options: {
+      all: { type: 'boolean', desc: 'Mark every current change as read.' },
+      server: { type: 'string', value: 'ID', desc: 'Limit --all to one connection.' }
+    },
+    examples: [`${BIN} tool mark-read github/create_issue`, `${BIN} tool mark-read --all`, `${BIN} tool mark-read --all --server github`],
     async run(ctx) {
+      const { all, server } = ctx.values;
+      if (all ? ctx.positionals.length : !ctx.positionals.length || server)
+        throw usageError('Specify tool IDs or --all [--server ID].');
       const client = ctx.client();
-      const done = [];
-      for (const id of ctx.positionals) {
+      const selected = new Set(ctx.positionals);
+      for (const id of selected) {
         const [sid, name] = splitToolId(id);
-        const s = await findServer(client, sid, { fresh: true });
-        if (!s.allowlist.includes(name)) throw new CliError(`${id} is not approved; use \`${BIN} tool approve ${id}\`.`);
-        await updateServer(client, s, { reapproveTool: name });
-        done.push(id);
+        const s = await findServer(client, sid);
+        if (!s.allowlist.includes(name)) throw new CliError(`${id} is not approved.`);
       }
-      return { data: { reapproved: done }, text: `Re-approved ${done.join(', ')}.` };
+      const servers = server ? [await findServer(client, server)] : (await client.state()).servers;
+      const items = servers.flatMap(s => s.tools
+        .filter(t => t.definitionChanged && (all || selected.has(t.tool_id)))
+        .map(t => ({ tool_id: t.tool_id, hash: t.schemaHash })));
+      const data = items.length ? await client.api('POST', 'tool-changes/mark-read', { items }) : { read: [], skipped: [] };
+      return { data, text: lines(
+        data.read.length ? `Marked as read: ${data.read.join(', ')}.` : 'No changes.',
+        data.skipped.length ? `Skipped outdated entries: ${data.skipped.join(', ')}.` : null
+      ) };
     }
   },
   {
@@ -1515,6 +1566,88 @@ export const COMMANDS = [
     }
   },
 
+  // ---- skills ----------------------------------------------------------------
+  {
+    name: 'skill preview', group:'skills',
+    summary:'Review a public link, a device upload, an upstream update or a previous snapshot.',
+    examples:[BIN+' skill preview --link https://skills.sh/vercel-labs/skills/find-skills',
+      BIN+' skill preview --folder ./review', BIN+' skill preview <id> --target <previous-hash>'],
+    args:[{name:'id'}],
+    options:{
+      link:{type:'string',value:'URL',desc:'Public GitHub or skills.sh link.'},
+      folder:{type:'string',value:'DIR',desc:'Upload one local Skill directory and its supporting files for preview.'},
+      file:{type:'string',value:'FILE',desc:'Upload a standalone SKILL.md for preview.'},
+      target:{type:'string',value:'HASH',desc:'Review a previous version from skill list --json.'}
+    },
+    async run(ctx) {
+      const {link,folder,file,target} = ctx.values;
+      const [id] = ctx.positionals;
+      if ([link,folder,file,id].filter(Boolean).length !== 1 || (target && !id)) {
+        throw usageError('Specify one of --link, --folder, --file or a Skill ID. --target requires an ID.');
+      }
+      const files = folder || file ? await (await import('./skills.mjs')).deviceFiles(folder,file) : undefined;
+      const data = await ctx.client().api('POST','skills/preview',{link,files,id,target});
+      return {data,text:JSON.stringify(data,null,2)};
+    }
+  },
+  {
+    name:'skill schedule', group:'skills',
+    summary:'Enable or disable daily public source checks. Checks never apply updates.',
+    examples:[BIN+' skill schedule daily', BIN+' skill schedule off'],
+    args:[{name:'daily|off',required:true}],
+    async run(ctx) {
+      const [mode] = ctx.positionals;
+      if (!['daily','off'].includes(mode)) throw usageError('Choose daily or off.');
+      const data = await ctx.client().api('POST','skills/schedule',{enabled:mode==='daily'});
+      return {data,text:'Skill update checks: '+mode};
+    }
+  },
+  ...['list', 'refresh', 'inspect', 'approve', 'revoke','check','import','apply','remove'].map(action => ({
+    name: 'skill ' + action,
+    group: 'skills',
+    examples: [BIN + ' skill ' + action + ({
+      check: '', import: ' --manifest-version <hash>', apply:' <id> --manifest-version <hash> --expected <review-hash>',
+      remove:' <id> --yes', list: '', refresh: ' --server docs', inspect: ' <id>', approve: ' <id> --manifest-version <hash>', revoke: ' <id>'
+    })[action]],
+    summary: {
+      check: 'Check one or all linked Skills for updates without changing the served version.',
+      import: 'Save a preview as a new pending Skill.',
+      apply: 'Apply an exact preview to the reviewed profiles. An approved Skill remains approved.',
+      remove: 'Remove a pending snapshot and all its history.',
+      list: 'List discovered Skills and their approval states.',
+      refresh: 'Scan MCP_SHELF_SKILLS_ROOT or discover static Skills on an HTTP connection.',
+      inspect: 'Review a Skill manifest, source and version before approval.',
+      approve: 'Approve the exact manifest version returned by skill inspect.',
+      revoke: 'Remove Skill approval and all profile assignments.'
+    }[action],
+    args: action === 'check' ? [{name:'id'}] : ['inspect', 'approve', 'revoke','apply','remove'].includes(action) ? [{ name: 'id', required: true }] : [],
+    options: action === 'refresh' ? {
+      server: { type: 'string', value: 'ID', desc: 'HTTP connection with the MCP Skills extension.' },
+      uri: { type: 'string', value: 'URI', desc: 'Look up one skill:// entry on that connection.' }
+    } : ['approve','apply','import'].includes(action) ? {
+      'manifest-version': { type: 'string', value: 'HASH', desc: 'Reviewed version from skill inspect or skill preview.' },
+      ...(action === 'apply' ? {expected:{type:'string',value:'HASH',desc:'update.expected from the reviewed preview.'}} : {})
+    } : action === 'remove' ? YES : {},
+    async run(ctx) {
+      const client = ctx.client();
+      const id = ctx.positionals[0];
+      if (id && !/^[a-z0-9-]{1,64}-[a-f0-9]{24}$/.test(id)) throw usageError('Use the ID from skill list.');
+      const { server, uri, 'manifest-version': version } = ctx.values;
+      if (uri && !server) throw usageError('--uri requires --server.');
+      if (['approve','apply','import'].includes(action) && !version) throw usageError('Supply --manifest-version.');
+      if (action === 'apply' && !ctx.values.expected) throw usageError('Supply --expected from skill preview.');
+      if (action === 'remove') requireYes(ctx,'Remove the saved Skill and all its previous versions?');
+      const route = id ? 'skills/' + id : 'skills';
+      const data = action === 'remove' ? await client.api('DELETE',route)
+        : action === 'list' || action === 'inspect'
+        ? await client.api('GET', route)
+        : await client.api('POST', route + '/' + action, { server, uri, version, expected:ctx.values.expected }, { timeoutMs: 60000 });
+      return { data, text: data.skills ? lines(
+        table(data.skills, [['ID', x => x.id], ['SOURCE', x => x.server || (x.link ? 'GitHub' : x.imported ? 'device' : 'local')], ['STATE', x => x.state], ['UPDATE',x => x.check?.status || '-']]),
+        data.rejected?.length ? 'Rejected: ' + data.rejected.join(', ') : ''
+      ) : JSON.stringify(data, null, 2) };
+    }
+  })),
   // ---- profiles --------------------------------------------------------------
   {
     name: 'profile list',
@@ -1529,11 +1662,31 @@ export const COMMANDS = [
         text: rows.length
           ? table(rows, [
               ['ID', (p) => p.id],
+              ['MODE', (p) => p.toolMode],
+              ['RESTRICTED', (p) => Object.keys(p.toolGrants).join(',') || '-'],
               ['SCOPE', (p) => (p.scope === 'all' ? 'all' : p.servers.join(',') || '(none)')],
               ['ENDPOINT', (p) => p.endpoint]
             ])
           : lines('No access profiles. The main gateway token reaches every enabled connection.', nextBlock([`${BIN} profile add <id> --server <connection>`]))
       };
+    }
+  },
+  {
+    name: 'profile access',
+    group: 'profiles',
+    summary: 'Explain effective tool and Skill access using the current catalog without calling upstreams.',
+    args: [{ name: 'id', required: true }],
+    examples: [`${BIN} profile access laptop --json`],
+    async run(ctx) {
+      const id = checkId(ctx.positionals[0], 'profile');
+      const data = await ctx.client().api('GET', 'profiles/' + id + '/access');
+      const rows = [
+        ...data.connections.flatMap(s => s.tools.map(t => [s.id + '/' + t.name, s.rule, t.decision])),
+        ...data.skills.map(s => [s.id, 'skill', s.decision])
+      ];
+      return { data, text: lines(id + ' (' + data.mode + ')', rows.length
+        ? table(rows, [['ITEM', r => r[0]], ['RULE', r => r[1]], ['ACCESS', r => r[2]]])
+        : 'No tools or Skills in the current catalog.') };
     }
   },
   {
@@ -1543,6 +1696,9 @@ export const COMMANDS = [
     details: 'Prints the new token once. Without --all or --server the profile grants no connection.',
     args: [{ name: 'id', required: true }],
     options: {
+      ...grantOptions,
+      skill: { type: 'string', multiple: true, value: 'ID', desc: 'Set the approved Skills for this profile.' },
+      'tool-mode': { type: 'string', value: 'MODE', desc: 'gateway (default) or direct. Multiple connections and --all use connection__tool names.' },
       label: { type: 'string', value: 'TEXT', desc: 'Display name.' },
       description: { type: 'string', value: 'TEXT', desc: 'Where this profile is used.' },
       server: { type: 'string', multiple: true, value: 'ID', desc: 'Grant a connection (or a comma-separated list).' },
@@ -1557,6 +1713,9 @@ export const COMMANDS = [
       if (v.all && servers.length) throw usageError('Use either --all or --server.');
       const r = await client.api('POST', 'profiles', {
         id,
+        toolGrants: editGrants(v),
+        skillIds: v.skill,
+        toolMode: v['tool-mode'],
         label: v.label,
         description: v.description,
         scope: v.all ? 'all' : 'selected',
@@ -1578,12 +1737,17 @@ export const COMMANDS = [
   {
     name: 'profile update',
     group: 'profiles',
-    summary: 'Change a profile label, description or connection scope (token unchanged).',
+    summary: 'Change profile access, tool rules or metadata without rotating the token.',
     args: [{ name: 'id', required: true }],
     options: {
+      ...grantOptions,
+      skill: { type: 'string', multiple: true, value: 'ID', desc: 'Set the approved Skills for this profile.' },
+      'tool-mode': { type: 'string', value: 'MODE', desc: 'gateway (default) or direct. Multiple connections and --all use connection__tool names.' },
       label: { type: 'string', value: 'TEXT', desc: 'Display name.' },
       description: { type: 'string', value: 'TEXT', desc: 'Where this profile is used.' },
       server: { type: 'string', multiple: true, value: 'ID', desc: 'Replace the granted connections.' },
+      'inherit-tools': { type: 'string', multiple: true, value: 'SERVER', desc: 'Remove the restriction on that connection, including for future approvals.' },
+      'clear-skills': { type: 'boolean', desc: 'Remove all Skill assignments.' },
       'add-server': { type: 'string', multiple: true, value: 'ID', desc: 'Grant another connection.' },
       'remove-server': { type: 'string', multiple: true, value: 'ID', desc: 'Stop granting a connection.' },
       all: { type: 'boolean', desc: 'Switch to all enabled connections.' },
@@ -1596,6 +1760,11 @@ export const COMMANDS = [
       const p = await findProfile(client, ctx.positionals[0]);
       if (v.all && (v.selected || v.server || v['add-server'] || v['remove-server'])) throw usageError('--all cannot be combined with connection selections.');
       const payload = {};
+      const grants = editGrants(v, p.toolGrants);
+      if (grants) payload.toolGrants = grants;
+      if (v.skill && v['clear-skills']) throw usageError('Use either --skill or --clear-skills.');
+      if (v.skill || v['clear-skills']) payload.skillIds = v.skill || [];
+      if (v['tool-mode'] !== undefined) payload.toolMode = v['tool-mode'];
       if (v.label !== undefined) payload.label = v.label;
       if (v.description !== undefined) payload.description = v.description;
       let servers = p.servers;
@@ -1611,7 +1780,7 @@ export const COMMANDS = [
         payload.servers = servers;
       }
       if (!Object.keys(payload).length) throw usageError('Nothing to change.', `See \`${BIN} help profile update\`.`);
-      await client.api('PUT', 'profiles/' + p.id, payload);
+      await client.api('PUT', 'profiles/' + p.id, { ...payload, expectedAccess: accessRules(p) });
       const st = await client.state({ fresh: true });
       const next = profileSummary(st, st.profiles.find((x) => x.id === p.id));
       return {
@@ -1852,7 +2021,6 @@ export const COMMANDS = [
       'log-limit': { type: 'string', value: 'N', desc: 'Activity log entries kept in memory (0-2000, 0 disables).' },
       'log-details': { type: 'string', value: 'on|off', desc: 'Record redacted argument/result previews.' },
       'idle-minutes': { type: 'string', value: 'N', desc: 'Stop idle stdio upstreams after N minutes (0 never, max 1440).' },
-      'strict-drift': { type: 'string', value: 'on|off', desc: 'Block approved tools whose definition changed until re-approved.' }
     },
     examples: [`${BIN} settings set --idle-minutes 30 --log-details on`],
     async run(ctx) {
@@ -1861,7 +2029,6 @@ export const COMMANDS = [
       if (v['log-limit'] !== undefined) patch.logLimit = parseIntArg(v['log-limit'], '--log-limit', 0, 2000);
       if (v['log-details'] !== undefined) patch.logDetails = parseBool(v['log-details'], '--log-details');
       if (v['idle-minutes'] !== undefined) patch.idleMinutes = parseIntArg(v['idle-minutes'], '--idle-minutes', 0, 1440);
-      if (v['strict-drift'] !== undefined) patch.strictSchemaDrift = parseBool(v['strict-drift'], '--strict-drift');
       if (!Object.keys(patch).length) throw usageError('Nothing to change.', `See \`${BIN} help settings set\`.`);
       const r = await ctx.client().api('PUT', 'settings', patch);
       return { data: r.settings, text: settingsText(r.settings) };
@@ -2072,8 +2239,7 @@ const settingsText = (s) =>
   lines(
     `log-limit     ${s.logLimit}`,
     `log-details   ${s.logDetails ? 'on' : 'off'}`,
-    `idle-minutes  ${s.idleMinutes}`,
-    `strict-drift  ${s.strictSchemaDrift ? 'on' : 'off'}`
+    `idle-minutes  ${s.idleMinutes}`
   );
 
 const logText = (entries) =>
@@ -2158,6 +2324,7 @@ export const ENV_VARS = {
   MCP_SHELF_URL: 'Target gateway URL for admin commands.',
   MCP_SHELF_ADMIN_PASSWORD: 'Remote-mode admin password; the CLI signs in automatically when it is set.',
   MCP_SHELF_HOME: 'Data directory (config.json, oauth/, server.pid, cli-sessions.json). Default ~/.config/mcp-shelf.',
+  MCP_SHELF_SKILLS_ROOT: 'Read-only parent directory of local Skill folders. Local discovery is off by default.',
   MCP_SHELF_PORT: 'Local gateway port. Default 8787.'
 };
 
@@ -2272,7 +2439,7 @@ export function renderMarkdown() {
     '',
     `> Generated by \`${BIN} help --markdown\` (v${APP_VERSION}). Do not edit by hand.`,
     '',
-    'Admin commands call the same REST API as the web workbench, so approval locks, cache invalidation and `tools/list_changed` notifications behave exactly as in the UI.',
+    'Admin commands call the same REST API as the web workbench, so approval rules, cache invalidation and `tools/list_changed` notifications behave exactly as in the UI.',
     '',
     '## Conventions',
     '',
