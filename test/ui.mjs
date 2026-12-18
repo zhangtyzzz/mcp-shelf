@@ -23,6 +23,78 @@ function detectBrowser() {
   return undefined;
 }
 
+// Measure the common controls themselves. A clipped panel can hide an overflowing
+// row even when document.scrollWidth looks correct.
+async function checkListLayout(browser, url) {
+  const page = await browser.newPage();
+  const long = 'upstream'.repeat(12);
+  await page.route('**/api/state*', async route => {
+    const response = await route.fetch();
+    const state = await response.json();
+    const demo = state.servers[0];
+    state.startupDiscoveryPending = false;
+    state.servers = [
+      { ...demo, label: 'Short' },
+      { ...demo, id: 'research', description: 'A long upstream description. '.repeat(12) },
+      { ...demo, id: 'signed-in', authMode: 'oauth', oauthStatus: 'connected' },
+      { ...demo, id: 'signed-out', authMode: 'oauth', oauthStatus: 'required', label: long, status: 'stale', error: long },
+      { ...demo, id: 'off', enabled: false, status: 'disabled' }
+    ];
+    state.skills = ['review', long, 'writer'].map((name, i) => ({
+      id: name, name, profiles: [], link: 'https://github.com/example/skills', imported: true,
+      state: i === 2 ? 'pending' : 'approved', check: { status: i ? 'available' : 'current', at: new Date() }
+    }));
+    await route.fulfill({ response, json: state });
+  });
+  await page.route('**/api/logs', route => route.fulfill({ json: {
+    logs: ['ok', 'upstream_error'].map((status, i) => ({
+      id: i, status, action: 'call_tool', source: 'agent', at: new Date(),
+      durationMs: i ? 60500 : 1, target: i ? long : 'demo/echo', detail: i ? long : ''
+    }))
+  }}));
+  await page.goto(url);
+  for (const locale of ['en', 'zh-CN']) {
+    await page.locator('#lang-select').selectOption(locale);
+    for (const [view, row, controls, count] of [
+      ['sources', '.source-row', '[data-key^="edit:"], [data-key^="toggle:"]', 5],
+      ['skills', '.skill-row-head', '[data-key^="inspect-"], [aria-expanded]', 3],
+      ['logs', '.log-row-head', '.log-meta > *', 2]
+    ]) {
+      await page.locator('[data-view="' + view + '"]').click();
+      await page.locator(row).first().waitFor();
+      for (const width of [1480, 1000, 850, 611, 390, 320]) {
+        await page.setViewportSize({ width, height: 880 });
+        const context = [view, locale, width].join(' ');
+        const rows = await page.locator(row).evaluateAll((nodes, controls) => nodes.map(node => {
+          const rect = el => el.getBoundingClientRect();
+          const buttons = [...node.querySelectorAll(controls)];
+          const refresh = node.querySelector('[data-key^="refresh:"]');
+          const group = refresh ? [refresh, ...buttons] : buttons;
+          return {
+            columns: buttons.map(el => rect(el).x),
+            centers: group.map(el => rect(el).y + rect(el).height / 2),
+            refresh: refresh ? rect(refresh).x : null,
+            fits: [node, ...node.querySelectorAll('*')].every(el => !el.clientWidth || el.scrollWidth <= el.clientWidth + 1)
+          };
+        }), controls);
+        assert.equal(rows.length, count, context);
+        const fetches = rows.map(r => r.refresh).filter(x => x !== null);
+        if (view === 'sources') {
+          assert.equal(fetches.length, 4, context);
+          assert.equal(new Set(fetches).size, 1, context);
+        }
+        for (const result of rows) {
+          assert.ok(result.fits, context);
+          assert.equal(result.columns.length, view === 'logs' ? 3 : 2, context);
+          assert.deepEqual(result.columns, rows[0].columns, context);
+          assert.ok(Math.max(...result.centers) - Math.min(...result.centers) < 1, context);
+        }
+      }
+    }
+  }
+  await page.close();
+}
+
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'shelf-ui-'));
 const skillsRoot = path.join(dir, 'fixtures');
 fs.mkdirSync(path.join(skillsRoot, 'review'), { recursive: true });
@@ -34,6 +106,7 @@ let oauthApp;
 
 try {
   browser = await chromium.launch({ headless: true, executablePath: detectBrowser() });
+  await checkListLayout(browser, app.url);
   const p = await browser.newPage({ viewport: { width: 1360, height: 880 } });
   const errors = [];
   p.on('pageerror', (e) => errors.push(e.message));
@@ -416,10 +489,10 @@ try {
   await pd.getByLabel('Tool exposure').selectOption('gateway');
   assert.equal(await pd.getByLabel('Connection Access').inputValue(), 'all');
   await pd.getByRole('button',{name:'Cancel'}).click();
-  for (const width of [1280, 390]) {
+  for (const width of [1280, 850, 390, 320]) {
     await p.setViewportSize({width, height: 850});
     const offsets = await p.locator('.profile-row > .actions').evaluateAll(rows =>
-      rows.map(row => Array.from(row.children, el => el.getBoundingClientRect().left)));
+      rows.map(row => Array.from(row.querySelectorAll('button'), el => el.getBoundingClientRect().left)));
     assert.equal(offsets.length, 3);
     assert.deepEqual(offsets[0], offsets[1]);
     assert.equal(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);

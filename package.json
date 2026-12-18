@@ -1,6 +1,6 @@
 {
   "name": "mcp-shelf",
-  "version": "0.10.0",
+  "version": "0.10.1",
   "description": "Local and self-hosted MCP gateway for sharing tools and versioned Agent Skills across access profiles.",
   "repository": {
     "type": "git",
