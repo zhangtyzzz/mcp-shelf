@@ -5,6 +5,7 @@ import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { parseDocument } from 'yaml';
 import { fail, rec, signature } from './config.mjs';
+import { currentProfile, profileAllows, skillDecision } from './access.mjs';
 import { extension, remoteReader } from './modern.mjs';
 
 const limit = 16 * 1024 * 1024;
@@ -135,7 +136,7 @@ export class Skills {
       if (previous?.skillIds.includes(id)) continue;
       const grant = this.cfg.get().skillApprovals[id];
       if (!grant || grant.frozen) throw fail('Approve the Skill before assigning it.');
-      if (grant.server && profile.scope !== 'all' && !profile.servers.includes(grant.server)) {
+      if (grant.server && !profileAllows(profile, grant.server)) {
         throw fail('Select the source connection for this Skill.');
       }
     }
@@ -287,11 +288,7 @@ export class Skills {
 
   canRead(profile, id) {
     const cfg = this.cfg.get();
-    const grant = cfg.skillApprovals[id];
-    const current = profile && cfg.profiles.find(p => p.id === profile.id && p.token === profile.token);
-    return Boolean(grant && !grant.frozen && !this.frozen.has(id) && current?.skillIds.includes(id) &&
-      (!grant.server || ((current.scope === 'all' || current.servers.includes(grant.server)) &&
-        cfg.servers.some(s => s.enabled && s.id === grant.server))));
+    return !this.frozen.has(id) && skillDecision(cfg, currentProfile(cfg, profile), id) === 'allowed';
   }
 
   async request(profile, method, params) {

@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { createHash, createHmac, scrypt, scryptSync } from 'node:crypto';
-import { promisify } from 'node:util';
+import { isDeepStrictEqual, promisify } from 'node:util';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 
 const scryptAsync = promisify(scrypt);
@@ -43,6 +43,7 @@ import {
 import { answer, Catalog, checks, createMcp, meta, safeClose } from './catalog.mjs';
 import { OAuthStore } from './oauth.mjs';
 import { ShelfOAuthServer } from './oauth_server.mjs';
+import { accessRules, validateToolGrants } from './access.mjs';
 import { Skills } from './skills.mjs';
 import { modernRequest, serveModern } from './modern.mjs';
 import { TaskManager } from './tasks.mjs';
@@ -438,15 +439,12 @@ export async function launch({
         const a = resolveCall(activeProfile, name, args);
         if (!a) return answer(await (name === 'list_mcps' ? cat.list(args, activeProfile) : cat.search(args, activeProfile)));
         if (taskParams && typeof taskParams === 'object') {
+          const [serverId, tool] = a.tool_id.split('/');
+          const visible = () => cat.canCall(activeProfile, serverId, tool);
+          if (!visible()) throw new McpError(ErrorCode.InvalidParams, 'Tool unavailable or not allowed.');
           const created = tasks.start({
             toolId: a.tool_id,
-            visible: activeProfile?.toolMode === 'direct' ? () => {
-              const current = cfg.get().profiles.find(p => p.id === profileId && p.token === activeProfile.token);
-              const id = activeProfile.servers[0];
-              const s = cfg.get().servers.find(x => x.id === id);
-              return current?.toolMode === 'direct' && current.servers[0] === id &&
-                cat.directVisible(s, cat.states.get(id)).some(t => t.name === name);
-            } : undefined,
+            visible,
             profileId,
             ttl: taskParams.ttl,
             run: (signal) => cat.call(a, { signal }, activeProfile, 300_000)
@@ -826,6 +824,7 @@ export async function launch({
         const data = await readBody(req);
         if (!rec(data)) throw fail('Invalid profile payload.');
         const next = parseProfile({ ...data, scope: data.scope === undefined ? 'selected' : data.scope });
+        validateToolGrants(next, cfg.get().servers);
         skills.validateAssignment(next);
         const now = cfg.get();
         if ((now.profiles || []).length >= 30) throw fail('Maximum 30 access profiles allowed.');
@@ -836,7 +835,7 @@ export async function launch({
         return json(201, { ok: true, profile: { ...next, token: undefined }, token: next.token });
       }
 
-      const profMatch = /^\/api\/profiles\/([a-z][a-z0-9_-]{0,47})(\/(?:token|rotate))?$/.exec(route);
+      const profMatch = /^\/api\/profiles\/([a-z][a-z0-9_-]{0,47})(\/(?:token|rotate|access))?$/.exec(route);
       if (profMatch) {
         const [, pid, sub] = profMatch;
         const editing = !sub && method === 'PUT';
@@ -844,6 +843,7 @@ export async function launch({
         const now = cfg.get();
         const existing = (now.profiles || []).find((pr) => pr.id === pid);
         if (!existing) throw fail('Profile not found.', 404);
+        if (sub === '/access' && method === 'GET') return json(200, cat.accessReport(existing));
         if (sub === '/token' && method === 'POST') {
           return json(200, { token: existing.token });
         }
@@ -861,6 +861,10 @@ export async function launch({
             ? (Object.hasOwn(data, 'servers') ? 'selected' : existing.scope)
             : data.scope;
           const updated = parseProfile({ ...existing, ...data, scope, id: pid, token: existing.token });
+          if (data.expectedAccess !== undefined && !isDeepStrictEqual(data.expectedAccess, accessRules(existing))) {
+            throw fail('Access changed while editing. Reopen the profile and review its current permissions.', 409);
+          }
+          validateToolGrants(updated, now.servers, existing);
           skills.validateAssignment(updated, existing);
           cfg.save({ ...now, profiles: now.profiles.map((pr) => (pr.id === pid ? updated : pr)) });
           refreshToolStreams();

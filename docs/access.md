@@ -1,0 +1,55 @@
+# Profile authorization
+
+[简体中文](access.zh-CN.md) · [CLI](cli.md) · [Skills](skills.md)
+
+Use a separate profile URL and credential for each audience. The main endpoint reaches all globally approved tools. It never distributes Skills. Assigning a tool to a profile cannot enable a disabled connection, approve an upstream tool or unlock a changed definition.
+
+## Choose a policy per connection
+
+In **Connect Agents**, edit a profile, choose the connections, then expand a connection under tool permissions. Filter by name to manage a large catalog. A checkbox selection is a fixed list, even if you check every visible tool.
+
+| Rule | Stored under `toolGrants` | Newly approved tools |
+| --- | --- | --- |
+| Inherit | Connection key absent | Included |
+| Selected tools | Array of original tool names | Excluded unless named |
+| No tools | Empty array | Excluded |
+
+Removing a connection from scope preserves its restriction. A temporarily unavailable tool keeps its saved selection. The rule applies to the connection ID and tool name. If you repurpose an ID, review the profiles before approving tools again.
+
+For example, start the local demo and approve `demo/echo` and `demo/add` in Tool Catalog. Then run:
+
+```sh
+mcp-shelf profile add reader --server demo --only-tool demo/echo
+mcp-shelf profile add calculator --server demo --tool-mode direct --only-tool demo/add
+mcp-shelf profile access reader --json
+mcp-shelf profile update reader --no-tools demo
+mcp-shelf profile update reader --inherit-tools demo
+```
+
+Repeat `--only-tool` to replace the selection for the named connection. Other connections retain their rules. `--all` includes future enabled connections. Prefer a fixed selection for narrow profiles. Profiles always need separate Skill assignments. A remote Skill requires its source connection, even if the connection has no permitted tools.
+
+The access report uses the current catalog without contacting upstreams. An allowed decision describes policy, not a successful network check. Refresh a connection or inspect a Skill to verify its availability. A delegated tool can call anything its upstream account permits. Restrict the upstream account to control operations inside that tool.
+
+## Administrator API
+
+POST to `/api/profiles` with the profile fields. PUT to `/api/profiles/<id>` preserves omitted fields. Sending `toolGrants` replaces that entire map. Include the previous access fields as `expectedAccess` to detect concurrent edits. HTTP 409 requires reloading and reconciling changes. GET `/api/profiles/<id>/access` explains decisions. Never expose these administrator routes to MCP clients.
+
+```json
+{
+  "id": "reader",
+  "scope": "selected",
+  "servers": ["demo"],
+  "toolMode": "gateway",
+  "toolGrants": { "demo": ["echo"] },
+  "skillIds": []
+}
+```
+
+## Implementation contract
+
+- `config.mjs` validates and persists data. Config v3 and backup v2 require an explicit grant map on saved profiles. Older configurations migrate once. Legacy backups are rejected. Skill assignments and approvals are excluded from backups.
+- `access.mjs` defines connection scope, tool and Skill decisions. Add new policy dimensions here. Unavailable discovery data cannot turn a denial into approval.
+- `catalog.mjs` projects the policy onto reminders, discovery, exact lookups, previews, calls and change notifications. The direct mode always enforces definition locks. The gateway follows the global strict drift setting.
+- `server.mjs` handles authentication, validation and routing. Task results are bound to the requesting profile and checked after waits. Revocation cannot undo an upstream action already sent.
+- `skills.mjs` enforces approved manifest versions and file integrity in addition to profile decisions. A Skill never grants tool access.
+- For new transports or interfaces, test two profiles over the same upstream, explicit deny, newly approved tools, exact lookup, direct and gateway calls, in-flight revocation, task results, backup restore and credentials. Keep CLI, API, English and Simplified Chinese labels in sync.

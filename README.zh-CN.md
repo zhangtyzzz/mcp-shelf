@@ -207,7 +207,7 @@ docker exec mcp-shelf node src/main.mjs doctor    # 也可以在容器内运行 
 | 远程登录 | `login`、`logout` |
 | 连接 | `server list`、`server get`、`server add`、`server update`、`server enable`、`server disable`、`server remove`、`server refresh`、`server oauth`、`server oauth-reset`、`templates` |
 | 工具 | `tool list`、`tool get`、`tool approve`、`tool revoke`、`tool reapprove`、`tool describe`、`tool call` |
-| 权限视角 | `profile list`、`profile add`、`profile update`、`profile remove`、`profile token`、`profile rotate` |
+| 权限视角 | `profile list`、`profile access`、`profile add`、`profile update`、`profile remove`、`profile token`、`profile rotate` |
 | 接入 Agent | `connect`、`stdio`、`token show`、`token rotate` |
 | 备份 | `export`、`import`、`restore` |
 | 管理 | `settings get`、`settings set`、`meta get`、`meta set`、`meta reset`、`logs`、`logs clear`、`tasks`、`tasks cancel`、`config` |
@@ -232,13 +232,11 @@ docker exec mcp-shelf node src/main.mjs doctor    # 也可以在容器内运行 
 
 ## 权限视角与升级
 
-权限视角可选择「全部已启用连接」或「指定连接」。指定模式下，空列表表示无连接访问权限。从 v0.8.5 或更早版本升级时，原权限和令牌会保留。网关会将旧配置备份为权限为 `0600` 的 `config.v1.json`。
+权限视角可选择连接并按连接设置[工具权限](docs/access.zh-CN.md)。可继承全局授权、仅允许指定工具，或禁用全部工具但保留已分配的技能。运行 `mcp-shelf profile access <id>` 可查看各项权限的判断结果。
 
 通过 `/mcp/<profile>` 进行 OAuth 授权时，使用该端点的完整 URL 作为资源地址。授权页会将授权绑定到 URL 对应的权限视角。
 
-旧版本会拒绝加载新格式。回滚时先停止网关并备份当前配置，检查快照中是否有升级后已撤销的权限或凭据，再将快照恢复为 `config.json` 后启动旧版本。快照之后的改动需要重新应用。
-
-回退到 v0.8.9 或更早版本时，请使用添加带查询参数的上游 URL 之前的配置。
+首次启动时，Shelf 将 v1 或 v2 配置升级为 v3，保留令牌和连接范围。原配置以 `config.v1.json` 或 `config.v2.json` 保存在私有配置目录。新版本要求备份格式 v2，请在升级后重新导出备份。恢复备份会清除技能审批和分配记录。
 
 ## 安全与边界
 
