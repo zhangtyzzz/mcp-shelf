@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.10.0-alpha.4] - 2026-12-18
+
+- Check public GitHub Skill folders on demand or daily. Batch checks by source and keep the approved version available during upstream outages.
+- Review file changes and affected profiles before switching snapshots. Retain the previous three versions for offline rollback and keep profile grants intact.
+- Search and filter the Skill catalog, review device reimports, inspect activity and manage versions with the CLI. See the [Skills guide](docs/skills.md).
+
 ## [0.10.0-alpha.3] - 2026-12-18
 
 - Preview a skills.sh or public GitHub link, a local Skill folder or SKILL.md in the workbench. Save a private snapshot for separate approval and profile assignment.

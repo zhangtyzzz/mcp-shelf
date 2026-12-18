@@ -323,6 +323,10 @@ export async function launch({
   const skills = new Skills(cfg, oauthStore, skillsRoot);
   await skills.init();
   const cat = new Catalog(cfg, oauthStore);
+  const recordSkill = (action, id, start, version) => cat.record({
+    source:'admin', action:'skills/'+action, target:id, status:'ok',
+    durationMs:Date.now()-start, detail:version?.slice(0,12)
+  });
   const tasks = new TaskManager();
   const csrf = token();
   const startedAt = Date.now();
@@ -773,6 +777,7 @@ export async function launch({
           servers: cat.snapshot({ toolNamesOnly }),
           profiles: (cfg.get().profiles || []).map(({ token: _tok, ...rest }) => rest),
           skills: skills.summary(),
+          skillAutoCheck: cfg.get().skillAutoCheck !== false,
           skillsRootConfigured: Boolean(skills.root),
           templates: BUILTIN_TEMPLATES,
           version: APP_VERSION,
@@ -809,13 +814,26 @@ export async function launch({
         return json(200, await skills.preview(await readBody(req, 26 * 1024 * 1024)));
       }
       if (method === 'POST' && route === '/api/skills/import') {
-        return json(201, skills.saveSnapshot((await readBody(req))?.version));
+        const start = Date.now();
+        const {version} = (await readBody(req)) || {};
+        const saved = skills.saveSnapshot(version);
+        recordSkill('import',saved.id,start,version);
+        return json(201,saved);
       }
-      const skillRoute = /^\/api\/skills\/([a-z0-9-]{1,89})(?:\/(approve|revoke))?$/.exec(route);
+      if (route === '/api/skills/check' && method === 'POST') return json(200, await skills.checks.check());
+      if (route === '/api/skills/schedule' && method === 'POST') {
+        const enabled = (await readBody(req))?.enabled;
+        if (typeof enabled !== 'boolean') throw fail('Specify whether daily checks are enabled.');
+        cfg.save({...cfg.get(), skillAutoCheck:enabled});
+        return json(200,{enabled});
+      }
+      const skillRoute = /^\/api\/skills\/([a-z0-9-]{1,89})(?:\/(approve|revoke|check|apply))?$/.exec(route);
       if (skillRoute) {
         const [, id, action] = skillRoute;
+        const start = Date.now();
         if (!action && method === 'DELETE') {
           skills.removeSnapshot(id);
+          recordSkill('remove',id,start);
           return json(200, {ok:true});
         }
         if (!action && method === 'GET') {
@@ -824,8 +842,15 @@ export async function launch({
           return json(200, { id, entry, version, server: origin, markdown });
         }
         if (action && method === 'POST') {
+          if (action === 'check') return json(200, await skills.checks.check(id));
+          if (action === 'apply') {
+            const saved = await skills.apply(id, (await readBody(req)) || {});
+            recordSkill(saved.rollback ? 'rollback' : 'update',id,start,saved.version);
+            return json(200,saved);
+          }
           if (action === 'approve') await skills.approve(id, (await readBody(req))?.version);
           else skills.revoke(id);
+          recordSkill(action,id,start,cfg.get().skillApprovals[id]?.version);
           return json(200, { ok: true });
         }
       }
@@ -1083,6 +1108,7 @@ export async function launch({
 
   cat.startApprovedDiscovery();
 
+  skills.checks.start();
   const displayHost = host === '0.0.0.0' ? '127.0.0.1' : host;
   return {
     server,
@@ -1095,6 +1121,7 @@ export async function launch({
       const p = new Promise((r) => server.close(r));
       server.closeAllConnections();
       tasks.close();
+      skills.close();
       await cat.close();
       await p;
     }

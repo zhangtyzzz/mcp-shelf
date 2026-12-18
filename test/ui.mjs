@@ -43,7 +43,7 @@ try {
   await p.goto(app.url);
   await p.getByRole('heading', { name: 'Connections', exact: true }).waitFor();
   assert.equal((await (await summary).json()).toolNamesOnly, true);
-  assert.equal(await p.title(), 'MCP Shelf · Tool Workbench');
+  assert.equal(await p.title(), 'MCP Shelf · Tools & Skills');
   assert.equal(await p.locator('#mode-label').textContent(), 'Local instance');
   // Footer version comes from /api/state, not a hard-coded HTML badge.
   assert.equal(await p.locator('#app-version').textContent(), 'v' + APP_VERSION);
@@ -52,7 +52,7 @@ try {
   // Verify live i18n switching (en -> zh-CN -> en)
   await p.locator('#lang-select').selectOption('zh-CN');
   await p.getByRole('heading', { name: '连接管理', exact: true }).waitFor();
-  assert.equal(await p.title(), 'MCP Shelf · 工具工作台');
+  assert.equal(await p.title(), 'MCP Shelf · 工具与技能');
   assert.equal(await p.locator('nav').getAttribute('aria-label'), '工作区导航');
   assert.equal(await p.locator('#lang-select').getAttribute('aria-label'), '界面语言');
   await p.locator('#lang-select').selectOption('en');
@@ -245,9 +245,25 @@ try {
   await p.getByRole('button', {name:'加入技能目录'}).waitFor();
   assert.doesNotMatch(await p.locator('.skill-preview').innerText(), /\bnull\b/);
   await p.getByRole('button', {name:'加入技能目录'}).click();
-  await p.getByText('待授权',{exact:true}).waitFor();
+  await p.locator('.skill-row-head').getByText('待授权',{exact:true}).waitFor();
   await checkSkillsLayout();
   await p.locator('#lang-select').selectOption('en');
+  await p.getByRole('button',{name:'From device'}).click();
+  await p.locator('input[accept=".md"]').setInputFiles({
+    name:'SKILL.md',mimeType:'text/markdown',buffer:Buffer.from('---\nname: review\ndescription: Review documentation\n---\nRevised instructions.')
+  });
+  await p.getByRole('button',{name:'Upload for preview'}).click();
+  await p.locator('.change-code').getByText(/Revised instructions/).waitFor();
+  await p.getByRole('button',{name:'Save for review'}).click();
+  await p.locator('.skill-diff').waitFor({state:'hidden'});
+  const manageSkill = p.locator('.skill-stack').getByRole('button',{name:'Manage',exact:true});
+  await manageSkill.click();
+  await p.getByRole('button',{name:'History',exact:true}).click();
+  await p.getByRole('button',{name:'Compare before rollback'}).click();
+  await checkSkillsLayout();
+  await p.getByRole('button',{name:'Restore for review'}).click();
+  await p.locator('.skill-diff').waitFor({state:'hidden'});
+  await manageSkill.click();
   p.once('dialog', dialog => dialog.accept());
   await p.locator('.skill-stack').getByRole('button', {name:'Remove',exact:true}).click();
   await p.locator('.skill-empty').waitFor();
@@ -257,7 +273,7 @@ try {
   await p.getByRole('button', {name:'Review manifest'}).click();
   await p.getByText(/sha256:/).waitFor();
   await p.getByRole('button', {name:'Approve version'}).click();
-  await p.getByText('approved', {exact:true}).waitFor();
+  await p.locator('.skill-row-head').getByText('approved', {exact:true}).waitFor();
 
   // Generic endpoint and explicit profile scope
   await p.getByRole('button', { name: /Connect Agents/ }).click();
@@ -507,13 +523,13 @@ try {
   });
   await p.goto(oauthApp.url);
   await p.getByRole('heading', { name: 'Sign in to MCP Shelf', exact: true }).waitFor();
-  assert.equal(await p.title(), 'MCP Shelf · Tool Workbench');
+  assert.equal(await p.title(), 'MCP Shelf · Tools & Skills');
   assert.equal(await p.locator('#instance-tag').innerText(), 'Remote');
   assert.equal(await p.locator('#mode-label').textContent(), 'Remote instance');
   await p.locator('#lang-select').selectOption('zh-CN');
   await p.getByRole('heading', { name: '登录 MCP Shelf 管理台', exact: true }).waitFor();
-  assert.equal(await p.title(), 'MCP Shelf · 工具工作台');
-  assert.equal(await p.locator('aside header small').textContent(), '工具工作台');
+  assert.equal(await p.title(), 'MCP Shelf · 工具与技能');
+  assert.equal(await p.locator('aside header small').textContent(), '工具与技能');
   assert.equal(await p.locator('#instance-tag').innerText(), '远程实例');
   assert.equal(await p.locator('#mode-label').textContent(), '远程实例');
 

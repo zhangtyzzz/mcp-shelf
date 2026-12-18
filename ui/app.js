@@ -965,7 +965,7 @@ function logRow(item) {
         el(
           'div',
           { class: 'log-title' },
-          pill(item.source === 'playground' ? t('log.source.playground') : t('log.source.agent')),
+          pill(t('log.source.' + (['admin','playground'].includes(item.source) ? item.source : 'agent'))),
           el('strong', { class: 'mono' }, item.action),
           el('code', { class: 'sub' }, item.target)
         ),
@@ -1070,6 +1070,7 @@ function logsView() {
     },
     el('option', { value: '' }, t('logs.allSources')),
     el('option', { value: 'agent' }, t('logs.onlyAgent')),
+    el('option', { value: 'admin' }, t('log.source.admin')),
     el('option', { value: 'playground' }, t('logs.onlyPlayground'))
   );
   sourceSelect.value = logSourceFilter;
@@ -1444,7 +1445,7 @@ function clients() {
 }
 
 function skillOrigin(item) {
-  return item.server || (item.link ? 'GitHub' : t(item.imported ? 'skills.upload' : 'skills.local'));
+  return item.server || (item.link ? item.link.split('/').slice(3,5).join('/') : t(item.imported ? 'skills.upload' : 'skills.local'));
 }
 
 function skillImporter() {
@@ -1465,6 +1466,10 @@ function skillImporter() {
           result.choices.map(x => el('option', { value: x.url }, x.label)));
         preview.replaceChildren(hint(t('skills.choose')), el('div', {class:'skill-controls'}, choice,
           asyncBtn(t('skills.preview'), () => show({ link: choice.value }, ++generation), 'primary')));
+        return;
+      }
+      if (result.update) {
+        preview.replaceChildren(skillChanges(result,clear));
         return;
       }
       const { entry, version, link, markdown, truncated } = result;
@@ -1551,39 +1556,136 @@ function skillImporter() {
     el('div', {class:'skill-switch', role:'group', 'aria-label':t('skills.source')}, switches), form, preview));
 }
 
-function skillsView() {
-  const rows = state.skills.map(item => {
-    const route = 'skills/' + item.id;
-    const details = el('div', {class:'skill-review'});
-    const review = asyncBtn(t('skills.inspect'), async () => {
-      if (details.childElementCount) { details.replaceChildren(); return; }
-      const { entry, version, markdown } = await request(route);
-      details.replaceChildren(
-        ...(markdown ? [el('pre', {class:'snippet'}, markdown)] : []),
-        el('pre', { class: 'snippet' }, JSON.stringify(entry, null, 2)),
-        hint(t('skills.warning')),
-        btn(t('skills.approve'), e => run(e, () => request(route + '/approve', 'POST', { version }),
-          t('skills.saved')), 'mini primary')
-      );
-    }, 'mini', 'inspect-' + item.id);
-    const revoke = btn(t('skills.revoke'), e => {
-      if (confirm(t('skills.confirm', { name: item.name }))) run(e, () => request(route + '/revoke', 'POST'), t('skills.saved'));
-    }, 'mini danger');
-    return el('article', { class: 'inside' },
-      el('div', {class:'skill-row-head'}, actions(el('b', {}, item.name), pill(skillOrigin(item)),
-        pill(t('skills.' + item.state), item.state === 'approved' ? 'ok' : 'warn')),
-        actions(review, item.state === 'pending' ? null : revoke,
-        item.imported && item.state === 'pending' ? btn(t('skills.remove'), e => {
-          if (confirm(t('skills.removeConfirm', {name:item.name}))) run(e, () => request(route, 'DELETE'), t('skills.removed'));
-        }, 'mini danger') : null)),
-      item.link ? el('a', {href:item.link, target:'_blank', rel:'noopener noreferrer'}, item.link) : null,
-      el('p', {}, item.description || item.id),
-      hint(t('skills.profiles', { names: item.profiles.join(', ') || '—' })), details);
+function skillChanges(result, close, rollback = false) {
+  const {version, update} = result;
+  const {files, current, profiles, approved, expected, id} = update;
+  if (!files.length) return actions(pill(t('skills.current'), 'ok'), btn(t('dialog.close'), close, 'mini'));
+  const fileRows = files.map((file, idx) => {
+    const kind = file.kind;
+    const hashes = [file.oldHash, file.newHash].filter(Boolean).join(' → ');
+    return el('details', {class:'change-file',open: idx === 0 && kind === 'text'},
+      el('summary', {}, el('span', {class:'change-label ' + file.status}, t('skills.' + file.status + (file.status === 'modified' ? '' : 'File'))),
+        el('code', {}, file.path), el('span', {class:'sub'}, ' · ' + file.before + ' → ' + file.after + ' B')),
+      kind === 'text' ? el('pre', {class:'snippet change-code',dir:'ltr'},
+        el('span', {class:'sub'}, '@@ ' + file.diff.start + ' @@'),
+        file.diff.lines.map(line => el('span', {class:line[0] === '+' ? 'added' : line[0] === '-' ? 'removed' : ''},
+          line.endsWith('\n') ? line.slice(0,-1) : line + ' ⏎∅')))
+        : hint(t('skills.' + kind)),
+      el('details', {class:'hashes'}, el('summary', {}, 'SHA-256'),
+        el('div', {class:'sub mono'}, hashes)));
   });
+  const label = rollback ? (approved ? 'rollbackApproved' : 'rollback') : (approved ? 'publish' : 'replace');
+  return el('div', {class:'skill-diff'},
+    el('strong', {}, t(rollback ? 'skills.rollbackReview' : 'skills.diffTitle', {name:result.entry.frontmatter.name})),
+    el('div', {class:'mono'}, current.slice(0,12) + ' → ' + version.slice(0,12)),
+    hint(t('skills.files', {count:files.length}) + ' · ' + t('skills.profiles', {names:profiles.join(', ') || '—'})),
+    fileRows, hint(t(approved ? 'skills.liveHint' : 'skills.pendingHint')),
+    actions(btn(t('skills.' + label), e => run(e, () => request('skills/' + id + '/apply','POST',{version,expected}),
+      t('skills.switched')), 'primary'), btn(t('dialog.close'),close)));
+}
+
+function skillCheckButton(id) {
+  return btn(t(id ? 'skills.check' : 'skills.checkAll'), e => {
+    e.currentTarget.textContent = t('skills.checking');
+    return run(e, () => request(id ? 'skills/' + id + '/check' : 'skills/check','POST',{}),
+      ({results}) => t('skills.checked', {
+        count:results.length, updates:results.filter(r => r.status === 'available').length,
+        failed:results.filter(r => r.status === 'failed').length
+      }));
+  }, 'mini', 'check-' + (id || 'all'));
+}
+
+function skillRow(item) {
+  const route = 'skills/' + item.id;
+  const details = el('div', {class:'skill-review'});
+  const close = () => details.replaceChildren();
+  const review = asyncBtn(t('skills.inspect'), async () => {
+    const {entry, version, markdown} = await request(route);
+    details.replaceChildren(
+      ...(markdown ? [el('pre', {class:'snippet'}, markdown)] : []),
+      el('pre', {class:'snippet'}, JSON.stringify(entry, null, 2)),
+      hint(t('skills.warning')),
+      actions(item.state === 'approved' ? null : btn(t('skills.approve'), e =>
+        run(e, () => request(route + '/approve','POST',{version}),t('skills.saved')), 'mini primary'),
+      btn(t('dialog.close'), close, 'mini')));
+  }, 'mini', 'inspect-' + item.id);
+
+  const remove = item.state === 'pending';
+  const danger = btn(t(remove ? 'skills.remove' : 'skills.revoke'), e => {
+    if (!confirm(t(remove ? 'skills.removeConfirm' : 'skills.confirm', {name:item.name}))) return;
+    run(e, () => remove ? request(route,'DELETE') : request(route + '/revoke','POST'),
+      t(remove ? 'skills.removed' : 'skills.saved'));
+  }, 'mini danger');
+  const compare = async target => {
+    details.replaceChildren(hint(t('skills.loading')));
+    try {
+      const result = await request('skills/preview','POST',{id:item.id,target});
+      details.replaceChildren(skillChanges(result,close,!!target));
+    } catch (e) { close(); throw e; }
+  };
+  const history = item.history?.length ? btn(t('skills.history'), () => {
+    details.replaceChildren(el('strong',{},t('skills.historyHint')),
+      ...item.history.map(version => actions(el('code', {}, version.slice(0,12)),
+        asyncBtn(t('skills.compare'), () => compare(version), 'mini'))),
+      btn(t('dialog.close'),close,'mini'));
+  },'mini') : null;
+  const check = item.check;
+  const available = check?.status === 'available';
+  const secondary = actions(available ? review : null, history, !remove || item.imported ? danger : null);
+  secondary.hidden = true;
+  const manage = btn(t('skills.manage'), () => {
+    secondary.hidden = !secondary.hidden;
+    manage.setAttribute('aria-expanded',String(!secondary.hidden));
+  }, 'mini');
+  manage.setAttribute('aria-expanded','false');
+  return el('article', {class:'inside'},
+    el('div',{class:'skill-row-head'},
+      actions(el('b',{},item.name), pill(t('skills.'+item.state),item.state === 'approved' ? 'ok' : 'warn'),
+        check ? pill(t('skills.'+check.status), available ? 'warn' : check.status === 'failed' ? 'bad' : '') : null),
+      actions(available ? asyncBtn(t('skills.diff'), () => compare(), 'mini primary') : review,
+        item.link ? skillCheckButton(item.id) : null, secondary.childElementCount ? manage : null)),
+    secondary,
+    item.description ? el('p',{},item.description) : null,
+    el('div',{class:'skill-meta sub'},
+      item.link ? el('a',{href:item.link, target:'_blank', rel:'noopener noreferrer'}, item.link.split('/').slice(3,5).join('/')) : el('span',{},skillOrigin(item)),
+      item.version ? el('code', {title:item.version},item.version.slice(0,12)) : null,
+      item.fileCount ? el('span',{},t('skills.files',{count:item.fileCount})) : null,
+      el('span',{},t('skills.profiles',{names:item.profiles.join(', ') || '—'})),
+      check ? el('span',{},t('skills.lastCheck',{time:new Date(check.at).toLocaleString(getLocale())})) : null),
+    check?.error ? el('p',{role:'alert'},check.error) : null,
+    details);
+}
+
+function skillsView() {
+  const linked = state.skills.filter(s => s.link);
+  const updates = linked.filter(s => s.check?.status === 'available').length;
+  const catalog = el('div');
+  const search = el('input', {type:'search',placeholder:t('skills.search'),'aria-label':t('skills.search')});
+  const filter = el('select', {'aria-label':t('skills.filter')},
+    ['all','available','pending','approved','failed'].map(k => el('option',{value:k}, t('skills.'+k))));
+  const rows = state.skills.map(skillRow);
+  const none = el('p', {class:'skill-empty',hidden:''}, t('skills.noMatches'));
+  function narrow() {
+    const needle = search.value.trim().toLowerCase();
+    rows.forEach((row,i) => {
+      const item = state.skills[i];
+      row.hidden = (!['all',item.state,item.check?.status].includes(filter.value) ||
+        ![item.name,item.link,item.server,item.description,...item.profiles].join(' ').toLowerCase().includes(needle));
+    });
+    none.hidden = rows.some(row => !row.hidden);
+  }
+  search.oninput = filter.onchange = narrow;
+  const schedule = el('input', {type:'checkbox',checked:state.skillAutoCheck});
+  schedule.onchange = e => run(e, () => request('skills/schedule','POST',{enabled:schedule.checked}),t('skills.scheduleSaved'));
+  const tools = el('div',{class:'skill-toolbar'},
+    search,filter,linked.length ? el('label',{},schedule,t('skills.daily')) : null);
+  catalog.append(...rows,none);
   return [
-    hero(t('skills.kicker'), t('nav.skills'), t('skills.sub')),
-    el('div', {class:'stack skill-stack'}, skillImporter(),
-      panel(t('skills.catalog'), pill(String(rows.length)), rows.length ? rows : el('p', { class: 'skill-empty' }, t('skills.empty'))))
+    hero(t('skills.kicker'),t('nav.skills'),t('skills.sub')),
+    el('div',{class:'stack skill-stack'},skillImporter(),
+      panel(t('skills.catalog') + ' · ' + rows.length,
+        actions(updates ? pill(t('skills.updates',{count:updates}),'warn') : null, linked.length ? skillCheckButton() : null),
+        rows.length ? [tools,catalog] : el('p',{class:'skill-empty'},t('skills.empty'))))
   ];
 }
 

@@ -242,3 +242,132 @@ test('public links resolve only on GitHub, verify each blob and require selectio
   tree[0].mode='120000';
   await assert.rejects(read(choices[0].url),/Unsafe/);
 });
+
+test('a reviewed folder update preserves access and URI, rejects stale reviews and rolls back offline', async t => {
+  const f = await instance(t);
+  const file = (path,text) => ({path,data:Buffer.from(text).toString('base64')});
+  const body = n => ({files:[file('SKILL.md',markdown),file('refs/check.md','start\n'+n+'\nend\n'),
+    ...(n===0 ? [file('past.txt','old')] : [file('new.bin',[0,1,2])])]});
+  const preview = n => f.api('skills/preview',body(n));
+  const first = await preview(0);
+  const {id} = await f.api('skills/import',first,201);
+  const route = 'skills/'+id, apply = (r,status=200) => f.api(route+'/apply',{version:r.version,expected:r.update.expected},status);
+  await f.api(route+'/approve',first);
+  const p = await f.api('profiles',{id:'reader',skillIds:[id]},201);
+  const other = await f.api('profiles',{id:'other',scope:'all'},201);
+  const uri = first.entry.uri.replace('SKILL.md','refs/check.md');
+  const read = async () => (await f.rpc(p,'resources/read',{uri})).contents[0].text;
+  const candidate = await preview(1);
+  assert.deepEqual(candidate.update.files.map(x=>x.status),['added','removed','modified']);
+  assert.equal(candidate.update.files[0].kind,'binary');
+  assert.deepEqual(candidate.update.files[2].diff,{start:2,lines:['-0\n','+1\n']});
+  assert.deepEqual(candidate.update.profiles,['reader']);
+  assert.equal(await read(),'start\n0\nend\n');
+  await f.api('profiles',{id:'reader2',skillIds:[id]},201);
+  await apply(candidate,409);
+  const next = await preview(1);
+  const competing = await preview(2);
+  await apply(next);
+  await apply(competing,409);
+  assert.equal(await read(),'start\n1\nend\n');
+  assert.equal((await f.rpc(other,'skills/list')).skills.length,0);
+  await f.restart();
+  assert.equal(await read(),'start\n1\nend\n');
+  const skill = (await f.api('skills')).skills[0];
+  assert.deepEqual(skill.history,[first.version]);
+  const rollback = await f.api('skills/preview',{id,target:first.version});
+  await apply(rollback);
+  assert.equal(await read(),'start\n0\nend\n');
+  for (let n=2; n<=5; n++) await apply(await preview(n));
+  assert.equal((await f.api('skills')).skills[0].history.length,3);
+  await f.api('skills/preview',{id,target:first.version},409);
+  const stale = await preview(6);
+  await f.api(route+'/revoke',{});
+  await apply(stale,409);
+  await apply(await preview(6));
+  assert.equal((await f.api('skills')).skills[0].state,'pending');
+  await f.api(route,undefined,200,'DELETE');
+  await f.restart();
+  assert.equal((await f.api('skills')).skills.length,0);
+  assert.equal(fs.readdirSync(path.join(f.dir,'oauth')).filter(x=>x.startsWith('_skill-')).length,0);
+});
+
+test('link checks group by repository, compare only the Skill subtree and never publish unreviewed bytes', async t => {
+  const f = await instance(t);
+  const actual = globalThis.fetch;
+  const files = {'skills/review/SKILL.md':markdown,'skills/review/ref.txt':'one',
+    'skills/other/SKILL.md':markdown.replace('name: review','name: other')};
+  let trees=0, downloads=0, offline=false;
+  t.mock.method(globalThis,'fetch',async (url,options) => {
+    if (String(url).startsWith('https://api.github.com/')) {
+      trees++;
+      if (offline) return new Response('',{status:429});
+      return Response.json({tree:Object.entries(files).map(([path,text])=>({
+        path,type:'blob',mode:'100644',size:Buffer.byteLength(text),
+        sha:createHash('sha1').update('blob '+Buffer.byteLength(text)+'\0').update(text).digest('hex')
+      }))});
+    }
+    if (String(url).startsWith('https://raw.githubusercontent.com/')) {
+      downloads++;
+      return new Response(files[url.split('/HEAD/')[1]]);
+    }
+    return actual(url,options);
+  });
+  const imported = [];
+  for (const name of ['review','other']) {
+    const preview = await f.api('skills/preview',{link:'https://skills.sh/org/repo/'+name});
+    const {id} = await f.api('skills/import',preview,201);
+    await f.api('skills/'+id+'/approve',{version:preview.version});
+    imported.push(id);
+  }
+  const [id,other] = imported;
+  const p = await f.api('profiles',{id:'reader',skillIds:[id]},201);
+  const uri = (await f.rpc(p,'skills/list')).skills[0].uri.replace('SKILL.md','ref.txt');
+  const read = async () => (await f.rpc(p,'resources/read',{uri})).contents[0].text;
+  trees=downloads=0;
+  files['skills/review/ref.txt']='two';
+  files['README.md']='unrelated';
+  const result = await f.api('skills/check',{});
+  assert.deepEqual(Object.fromEntries(result.results.map(x=>[x.id,x.status])),{[id]:'available',[other]:'current'});
+  assert.equal(trees,1);
+  assert.equal(downloads,0);
+  assert.equal(await read(),'one');
+  const draft = await f.api('skills/preview',{id});
+  files['skills/review/ref.txt']='three';
+  await f.api('skills/'+id+'/apply',{version:draft.version,expected:draft.update.expected});
+  assert.equal(await read(),'two');
+  offline=true;
+  assert.equal((await f.api('skills/'+id+'/check',{})).results[0].status,'failed');
+  await f.api('skills/schedule',{enabled:false});
+  await f.restart();
+  assert.equal((await f.api('state')).skillAutoCheck,false);
+  assert.equal(await read(),'two');
+  assert.equal((await f.api('skills')).skills.find(x=>x.id===id).check.status,'failed');
+});
+
+test('a failed publish or damaged history cannot replace a working package', async t => {
+  const f = await instance(t);
+  const preview = text => f.api('skills/preview',{files:[{path:'SKILL.md',data:Buffer.from(markdown+text).toString('base64')}]});
+  const a = await preview('one');
+  const {id} = await f.api('skills/import',{version:a.version},201);
+  await f.api('skills/'+id+'/approve',{version:a.version});
+  const p = await f.api('profiles',{id:'protected',skillIds:[id]},201);
+  const read = async () => (await f.rpc(p,'resources/read',{uri:a.entry.uri})).contents[0].text;
+  const b = await preview('two');
+  const apply = status => f.api('skills/'+id+'/apply',{version:b.version,expected:b.update.expected},status);
+  const save = f.app.config.save;
+  f.app.config.save = () => {throw Error('write unavailable')};
+  try { await apply(500); } finally {f.app.config.save=save;}
+  assert.equal(await read(),markdown+'one');
+  await f.restart();
+  assert.equal(await read(),markdown+'one');
+  await preview('two');
+  await apply(200);
+  const logs = (await f.api('logs')).logs;
+  assert.ok(logs.some(x=>x.source==='admin' && x.action==='skills/update'));
+  assert.ok(!JSON.stringify(logs).includes(markdown));
+  const original = path.join(f.dir,'oauth','_skill-'+id.slice(-24)+'-'+a.version+'.json');
+  fs.writeFileSync(original,JSON.stringify({files:[{path:'SKILL.md',data:Buffer.from(markdown+'edited').toString('base64')}]}));
+  await f.api('skills/preview',{id,target:a.version},409);
+  assert.equal(await read(),markdown+'two');
+});

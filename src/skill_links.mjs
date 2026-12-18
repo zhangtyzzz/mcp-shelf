@@ -45,12 +45,21 @@ async function read(url, max, signal) {
   return Buffer.concat(chunks);
 }
 
-export async function fromLink(link, safePath, limit) {
+export function repository(link) {
+  const {repo,ref} = parseLink(link);
+  return repo + '/' + ref;
+}
+
+const blobId = bytes => createHash('sha1').update('blob ' + bytes.length + '\0').update(bytes).digest('hex');
+
+export async function fromLink(link, safePath, limit, {compare, cache, signal: outer} = {}) {
   const { repo, ref, folder, slug } = parseLink(link);
   const controller = new AbortController();
-  const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(45000)]);
+  const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(45000), ...(outer ? [outer] : [])]);
   try {
-    const data = JSON.parse(await read('https://api.github.com/repos/' + repo + '/git/trees/' + ref + '?recursive=1', 12*1024*1024, signal));
+    const url = 'https://api.github.com/repos/' + repo + '/git/trees/' + ref + '?recursive=1';
+    if (cache && !cache.has(url)) cache.set(url, read(url, 12*1024*1024, signal).then(bytes => JSON.parse(bytes)));
+    const data = cache ? await cache.get(url) : JSON.parse(await read(url, 12*1024*1024, signal));
     if (data.truncated || !Array.isArray(data.tree)) throw fail('Repository too large. Upload the Skill folder instead.');
     const dirs = data.tree.filter(f => /(^|\/)SKILL\.md$/.test(f.path) && !f.path.split('/').some(s => s.startsWith('.')))
       .map(f => f.path.split('/').slice(0,-1).join('/'));
@@ -69,12 +78,18 @@ export async function fromLink(link, safePath, limit) {
     if (files.length > 512 || files.some(f => !safePath(f.relative) || f.type !== 'blob' ||
         !['100644','100755'].includes(f.mode) || !Number.isSafeInteger(f.size) || f.size < 0) ||
         files.reduce((n,f) => n+f.size, 0) > limit) throw fail('Unsafe or oversized folder. Check the files and upload a clean folder.');
+    if (compare) {
+      if (files.some(f => !/^[a-f0-9]{40}$/.test(f.sha))) throw fail('Invalid GitHub tree.', 502);
+      const local = new Map(compare.files.map(f => [f.path, f.data]));
+      return { available: local.size !== files.length || files.some(f =>
+        !local.has(f.relative) || blobId(Buffer.from(local.get(f.relative),'base64')) !== f.sha) };
+    }
     let index = 0;
     async function worker() {
       while (index < files.length) {
         const f = files[index++];
         const bytes = await read('https://raw.githubusercontent.com/' + repo + '/' + ref + '/' + encode(f.path), f.size, signal);
-        const oid = createHash('sha1').update('blob ' + bytes.length + '\0').update(bytes).digest('hex');
+        const oid = blobId(bytes);
         if (oid !== f.sha) throw fail('GitHub content changed. Preview again.', 409);
         f.data = bytes.toString('base64');
       }
