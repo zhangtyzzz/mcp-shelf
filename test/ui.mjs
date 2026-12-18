@@ -223,11 +223,24 @@ try {
   };
   await p.getByRole('button', {name:'Preview',exact:true}).waitFor();
   await checkSkillsLayout();
+  await p.setViewportSize({width:320,height:850});
+  await checkSkillsLayout();
   await p.setViewportSize({width:390,height:850});
   await p.locator('#lang-select').selectOption('zh-CN');
   await p.getByRole('button', {name:'本机导入'}).click();
   await checkSkillsLayout();
-  await p.locator('input[webkitdirectory]').setInputFiles(path.join(skillsRoot,'review'));
+  // Chromium headless shell cannot open an OS directory picker. Supply its FileList.
+  await p.locator('input[webkitdirectory]').evaluate((input, markdown) => {
+    const transfer = new DataTransfer();
+    for (const [name, text] of [['SKILL.md',markdown],['refs/guide.md','Example']]) {
+      const file = new File([text], name.split('/').pop());
+      Object.defineProperty(file, 'webkitRelativePath', {value:'review/'+name});
+      transfer.items.add(file);
+    }
+    input.files = transfer.files;
+    input.dispatchEvent(new Event('change'));
+  }, fs.readFileSync(path.join(skillsRoot,'review','SKILL.md'),'utf8'));
+  await p.getByText(/refs\/guide.md/).waitFor();
   await p.getByRole('button', {name:'上传并预览'}).click();
   await p.getByRole('button', {name:'加入技能目录'}).waitFor();
   assert.doesNotMatch(await p.locator('.skill-preview').innerText(), /\bnull\b/);

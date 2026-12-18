@@ -1378,12 +1378,14 @@ dialog header small {
     height: 14px;
   }
   .top {
+    flex-wrap: wrap;
     min-height: 42px;
     padding: 10px 14px 4px;
   }
   #content {
     padding: 12px 12px 44px;
   }
+  .top-right { flex-wrap: wrap; }
   .hero {
     align-items: start;
   }
