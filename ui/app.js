@@ -30,6 +30,8 @@ const btn = (label, onclick, css = '', key) =>
   el('button', { type: 'button', class: css, 'data-key': key, on: { click: onclick } }, label);
 const pill = (label, cls = '') => el('span', { class: 'pill ' + cls }, label);
 const actions = (...children) => el('div', { class: 'actions' }, children);
+// Keep related controls together when a toolbar has to break across lines.
+const actionGroup = (...children) => el('div', { class: 'action-group' }, children);
 const panel = (title, extra, ...children) =>
   el(
     'section',
@@ -366,7 +368,7 @@ function sources() {
     const allowedCount = s.tools.filter((tl) => s.allowlist.includes(tl.name)).length;
     return el(
       'article',
-      { class: 'row' },
+      { class: 'row source-row' },
       el(
         'div',
         { class: 'row-main' },
@@ -374,7 +376,18 @@ function sources() {
         el(
           'div',
           {},
-          el('h3', {}, s.label),
+          el(
+            'div',
+            { class: 'row-heading' },
+            el('h3', {}, s.label),
+            pill(t(statusKeys[s.status] || 'status.idle'), statusStyles[s.status]),
+            s.oauthStatus
+              ? pill(
+                  s.oauthStatus === 'connected' ? t('sources.oauthConnected') : t('sources.oauthRequired'),
+                  s.oauthStatus === 'connected' ? 'ok' : 'warn'
+                )
+              : null
+          ),
           el(
             'div',
             { class: 'sub mono' },
@@ -393,13 +406,6 @@ function sources() {
         )
       ),
       actions(
-        pill(t(statusKeys[s.status] || 'status.idle'), statusStyles[s.status]),
-        s.oauthStatus
-          ? pill(
-              s.oauthStatus === 'connected' ? t('sources.oauthConnected') : t('sources.oauthRequired'),
-              s.oauthStatus === 'connected' ? 'ok' : 'warn'
-            )
-          : null,
         s.enabled && s.authMode === 'oauth' && s.oauthStatus !== 'connected'
           ? asyncBtn(
               t('sources.oauthSignIn'),
@@ -431,32 +437,33 @@ function sources() {
               'oauth:' + s.id
             )
           : null,
-        s.enabled
-          ? btn(
-              t('sources.refresh'),
-              (e) => run(e, () => request('servers/' + s.id + '/refresh', 'POST'), t('toast.refreshed')),
-              'mini',
-              'refresh:' + s.id
-            )
-          : null,
-        btn(t('sources.edit'), (e) => openEditor(s, e.currentTarget), 'mini', 'edit:' + s.id),
-        btn(
-          s.enabled ? t('sources.disable') : t('sources.enable'),
-          (e) =>
-            run(
-              e,
-              () => update(s, { enabled: !s.enabled }),
-              s.enabled ? t('toast.disabled') : t('toast.enabled')
-            ),
-          'mini',
-          'toggle:' + s.id
+        actionGroup(
+          s.enabled
+            ? btn(
+                t('sources.refresh'),
+                (e) => run(e, () => request('servers/' + s.id + '/refresh', 'POST'), t('toast.refreshed')),
+                'mini',
+                'refresh:' + s.id
+              )
+            : null,
+          btn(t('sources.edit'), (e) => openEditor(s, e.currentTarget), 'mini', 'edit:' + s.id),
+          btn(
+            s.enabled ? t('sources.disable') : t('sources.enable'),
+            (e) =>
+              run(
+                e,
+                () => update(s, { enabled: !s.enabled }),
+                s.enabled ? t('toast.disabled') : t('toast.enabled')
+              ),
+            'mini',
+            'toggle:' + s.id
+          )
         )
       )
     );
   });
 
   const panelExtra = actions(
-    el('span', { class: 'sub' }, t('sources.count', { count: all.length })),
     asyncBtn(
       t('backup.download'),
       async () => {
@@ -506,7 +513,7 @@ function sources() {
     ),
     metrics,
     panel(
-      t('sources.panel'),
+      [t('sources.panel'), el('span', { class: 'sub' }, t('sources.count', { count: all.length }))],
       panelExtra,
       rows.length
         ? rows
@@ -1424,7 +1431,7 @@ function clients() {
     return el(
       'article', { class: 'row profile-row' },
       el('div', { class: 'profile-info' },
-        el('div', { class: 'profile-heading' },
+        el('div', { class: 'row-heading' },
           el('h3', {}, pr.label), pill(t('profiles.' + pr.toolMode)), el('span', { class: 'mono sub' }, '/' + pr.id)
         ),
         ids.length || pr.skillIds.length
@@ -1457,8 +1464,10 @@ function clients() {
           'mini',
           'profile-token:' + pr.id
         ),
-        btn(t('profiles.edit'), (e) => openProfileEditor(pr, e.currentTarget), 'mini', 'profile-edit:' + pr.id),
-        more
+        actionGroup(
+          btn(t('profiles.edit'), (e) => openProfileEditor(pr, e.currentTarget), 'mini', 'profile-edit:' + pr.id),
+          more
+        )
       ),
       extra,
       tokOut
@@ -1683,7 +1692,7 @@ function skillRow(item) {
         check ? pill(t('skills.'+check.status), available ? 'warn' : check.status === 'failed' ? 'bad' : '') : null),
       actions(remove ? approve(item.version) : null,
         available ? asyncBtn(t('skills.diff'), () => compare(), remove ? 'mini' : 'mini primary') : null,
-        review, secondary.childElementCount ? manage : null)),
+        actionGroup(review, secondary.childElementCount ? manage : null))),
     secondary,
     item.description ? el('p',{},item.description) : null,
     el('div',{class:'skill-meta sub'},
