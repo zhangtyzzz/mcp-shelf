@@ -171,3 +171,74 @@ test('a direct profile independently controls Skill access and tool approvals', 
   assert.deepEqual(await tools(),['add']);
   assert.deepEqual(await skills(),[]);
 });
+
+test('device snapshots need explicit approval, survive restart and stay out of exports', async t => {
+  const f = await instance(t,true);
+  const file = (path, data) => ({path, data:Buffer.from(data).toString('base64')});
+  const main = file('SKILL.md',markdown);
+  for (const path of ['../secret','a/.env','id_rsa','x/credentials.json','/file','a\\b']) {
+    await f.api('skills/preview',{files:[main,file(path,'no')]},400);
+  }
+  await f.api('skills/preview',{files:[main,main]},400);
+  await f.api('skills/preview',{files:[file('SKILL.md','no metadata')]},400);
+  const input = {files:[main,file('refs/check.md','sample')]};
+  const preview = await f.api('skills/preview',input);
+  assert.equal(preview.markdown,markdown);
+  assert.deepEqual((await f.api('skills')).skills,[]);
+  await f.api('skills/import',{version:'wrong'},409);
+  const {id} = await f.api('skills/import',preview,201);
+  await f.api('skills/preview',input);
+  await f.api('skills/import',preview,409);
+  await f.restart();
+  const {skills} = await f.api('skills/refresh',{});
+  assert.equal(skills.length,2);
+  assert.equal(skills.find(s=>s.imported).state,'pending');
+  await f.api('profiles',{id:'unapproved',skillIds:[id]},400);
+  await f.api('skills/'+id+'/approve',preview);
+  const p = await f.api('profiles',{id:'reader',skillIds:[id]},201);
+  const saved = path.join(f.dir,'oauth','_skill-'+id.slice(-24)+'.json');
+  if (process.platform !== 'win32') assert.equal(fs.statSync(saved).mode & 0o777,0o600);
+  assert.ok(!JSON.stringify(await f.api('backup')).includes(main.data));
+  assert.ok(!fs.readFileSync(path.join(f.dir,'config.json'),'utf8').includes(main.data));
+  await f.restart();
+  assert.equal((await f.rpc(p,'skills/list')).skills.length,1);
+  const uri = preview.entry.uri.replace('SKILL.md','refs/check.md');
+  assert.equal((await f.rpc(p,'resources/read',{uri})).contents[0].text,'sample');
+  await f.api('skills/'+id,undefined,409,'DELETE');
+  await f.api('skills/'+id+'/revoke',{});
+  await f.api('skills/'+id,undefined,200,'DELETE');
+  assert.equal(fs.existsSync(saved),false);
+  assert.equal((await f.rpc(p,'skills/list')).skills.length,0);
+});
+
+test('public links resolve only on GitHub, verify each blob and require selection when ambiguous', async t => {
+  const {fromLink} = await import('../src/skill_links.mjs');
+  const blob = path => ({path,type:'blob',mode:'100644',size:Buffer.byteLength(markdown),
+    sha:createHash('sha1').update('blob '+Buffer.byteLength(markdown)+'\0').update(markdown).digest('hex')});
+  const tree = [blob('skills/review/SKILL.md'),blob('skills/other/SKILL.md')];
+  const calls = [];
+  t.mock.method(globalThis,'fetch',async (url,options) => {
+    calls.push(url);
+    assert.equal(options.redirect,'error');
+    return url.startsWith('https://api.github.com/') ? Response.json({tree}) : new Response(markdown);
+  });
+  const read = link => fromLink(link,()=>true,100000);
+  for (const link of ['https://skills.sh/','https://localhost/foo/bar','http://github.com/a/b',
+      'https://github.com@localhost/a/b','https://github.com/a/b?token=foo','https://example.org/SKILL.md']) {
+    await assert.rejects(read(link));
+  }
+  assert.equal(calls.length,0);
+  const {choices} = await read('https://github.com/example/library');
+  assert.equal(choices.length,2);
+  for (const link of ['https://www.skills.sh/example/library/review',choices[0].url,
+      'https://github.com/example/library/blob/main/skills/review/SKILL.md',
+      'https://raw.githubusercontent.com/example/library/main/skills/review/SKILL.md']) {
+    const pkg = await read(link);
+    assert.deepEqual(pkg.files,[{path:'SKILL.md',data:Buffer.from(markdown).toString('base64')}]);
+    assert.match(calls.at(-1),/^https:\/\/raw\.githubusercontent\.com\/example\/library\/(main|HEAD)\/skills\/review\/SKILL.md$/);
+  }
+  tree[0].sha='changed';
+  await assert.rejects(read(choices[0].url),/changed/);
+  tree[0].mode='120000';
+  await assert.rejects(read(choices[0].url),/Unsafe/);
+});

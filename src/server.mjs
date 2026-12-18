@@ -805,12 +805,23 @@ export async function launch({
         if (!rec(input)) throw fail('Invalid source.');
         return json(200, await skills.refresh(input));
       }
+      if (method === 'POST' && route === '/api/skills/preview') {
+        return json(200, await skills.preview(await readBody(req, 26 * 1024 * 1024)));
+      }
+      if (method === 'POST' && route === '/api/skills/import') {
+        return json(201, skills.saveSnapshot((await readBody(req))?.version));
+      }
       const skillRoute = /^\/api\/skills\/([a-z0-9-]{1,89})(?:\/(approve|revoke))?$/.exec(route);
       if (skillRoute) {
         const [, id, action] = skillRoute;
+        if (!action && method === 'DELETE') {
+          skills.removeSnapshot(id);
+          return json(200, {ok:true});
+        }
         if (!action && method === 'GET') {
-          const { entry, version, origin } = await skills.inspect(id);
-          return json(200, { id, entry, version, server: origin });
+          const { entry, version, origin, source, files } = await skills.inspect(id, 'SKILL.md');
+          const markdown = source.snapshotKey ? files.find(f => f.path === 'SKILL.md').bytes.toString('utf8') : undefined;
+          return json(200, { id, entry, version, server: origin, markdown });
         }
         if (action && method === 'POST') {
           if (action === 'approve') await skills.approve(id, (await readBody(req))?.version);

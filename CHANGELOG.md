@@ -2,6 +2,11 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.10.0-alpha.3] - 2026-12-18
+
+- Preview a skills.sh or public GitHub link, a local Skill folder or SKILL.md in the workbench. Save a private snapshot for separate approval and profile assignment.
+- Separate import controls from the catalog on desktop and mobile. Distinguish files on your device from discovery on the Shelf server.
+
 ## [0.10.0-alpha.2] - 2026-12-18
 
 - Summarize profile permissions and expand connection rules on demand. Keep common controls aligned and separate rotation and deletion. Hide revealed profile tokens after one minute.

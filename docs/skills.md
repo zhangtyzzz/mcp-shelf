@@ -4,6 +4,14 @@
 
 MCP Shelf serves [static Agent Skills](https://modelcontextprotocol.io/extensions/skills/overview) through authenticated Streamable HTTP profiles. Each Skill contains a `SKILL.md` and optional supporting files. Shelf does not execute these files or modify installed Skills.
 
+## Import from a link or device
+
+In **Skills**, choose **From link** and paste a skills.sh detail URL such as `https://skills.sh/vercel-labs/skills/find-skills`, a public GitHub repository, folder or SKILL.md URL. Shelf reads the public GitHub tree and checks each file against its Git blob ID. Choose the intended folder when prompted. Review the actual repository, name, file list and instructions. A link identifies a source, not an audit or endorsement. Private repositories, redirects and branch names containing slashes are unsupported. GitHub rate limits can affect previews.
+
+Use **From device** to select one Skill folder, including its references, or a standalone `SKILL.md`. Review files for sensitive content **before** uploading for preview. Keep the package under 16 MiB and 512 files. A reverse proxy may impose a smaller limit on the encoded request. Avoid hidden files, credentials and nested repositories. **Discover** still reads the server directory or an existing MCP connection.
+
+**Add to catalog** saves a copy of the preview. Previews expire after five minutes or when evicted from the four most recent entries. Review the manifest, approve the version and assign it to an access profile. Copies do not auto-update. To replace one, revoke its access, remove it and import the new version. Removal leaves the original untouched. Shelf stores copies as private `oauth/_skill-*.json` files under its data directory. Back up the full data directory privately. Configuration exports exclude the files and grants. Restoring a configuration leaves saved copies pending review.
+
 ## Publish from a directory
 
 1. Set `MCP_SHELF_SKILLS_ROOT` to a trusted read-only parent directory before starting the gateway. For example, `MCP_SHELF_SKILLS_ROOT=/srv/skills mcp-shelf serve` can discover `/srv/skills/review/SKILL.md`. For Docker, mount the directory read-only and set the variable to the container path. Local discovery is off by default.

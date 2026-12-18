@@ -1,5 +1,6 @@
 import fs from 'node:fs/promises';
-import { constants } from 'node:fs';
+import disk, { constants } from 'node:fs';
+import { fromLink } from './skill_links.mjs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
@@ -116,6 +117,31 @@ function upstreamPack(server, item) {
   return pack(server.id, JSON.stringify([server.id, signature(server), uri]), meta, files, { server: server.id, uri });
 }
 
+const safePath = value => typeof value === 'string' && value.length <= 1024 &&
+  value.split('/').length <= 17 && value.split('/').every(safePart);
+
+function snapshotPack(snapshot, wanted) {
+  const { link, files } = snapshot;
+  check(link === undefined || (typeof link === 'string' && link.startsWith('https://github.com/')));
+  if (!Array.isArray(files) || !files.length || files.length > 512) throw fail('Choose up to 512 files.');
+  let total = 0, meta;
+  const entries = files.map(file => {
+    if (!safePath(file?.path) || typeof file.data !== 'string') throw fail('Remove hidden, unsafe or sensitive files before importing.');
+    const bytes = Buffer.from(file.data, 'base64');
+    total += bytes.length;
+    if (total > limit || bytes.toString('base64') !== file.data) throw fail('Invalid file data or package exceeds 16 MiB.');
+    if (file.path === entryName) {
+      try { meta = frontmatter(bytes); validate(meta); }
+      catch { throw fail('Check SKILL.md frontmatter. Include a lowercase hyphenated name and a description.'); }
+    }
+    return { path: file.path, size: bytes.length, digest: digest(bytes), bytes: wanted === file.path ? bytes : undefined };
+  });
+  if (!meta) throw fail('Choose a folder with SKILL.md at its root.');
+  const identity = 'snapshot:' + (link || meta.name);
+  const snapshotKey = hash(identity).slice(0,24);
+  return pack(null, identity, meta, entries, { name: meta.name, snapshotKey, link });
+}
+
 export class Skills {
   constructor(cfg, oauth, root) {
     this.cfg = cfg;
@@ -123,12 +149,78 @@ export class Skills {
     this.root = root;
     this.items = new Map();
     this.inflight = 0;
+    this.previews = new Map();
+    this.previewing = false;
     this.frozen = new Set();
   }
 
   reset() {
-    this.items.clear();
+    for (const version of this.previews.keys()) this.dropPreview(version);
+    for (const [id,item] of this.items) if (!item.source.snapshotKey) this.items.delete(id);
     this.frozen.clear();
+  }
+
+  snapshotFile(key) {
+    check(/^[a-f0-9]{24}$/.test(key));
+    return path.join(this.cfg.dir, 'oauth', '_skill-' + key + '.json');
+  }
+
+  async readSnapshot(key, wanted) {
+    const file = this.snapshotFile(key);
+    const stat = await fs.lstat(file);
+    check(stat.isFile() && stat.size <= 26 * 1024 * 1024);
+    const item = snapshotPack(JSON.parse(await fs.readFile(file, 'utf8')), wanted);
+    check(item.source.snapshotKey === key);
+    return item;
+  }
+
+  dropPreview(version) {
+    clearTimeout(this.previews.get(version)?.timer);
+    this.previews.delete(version);
+  }
+
+  async preview(input) {
+    if (this.previewing) throw fail('Another preview is loading.', 429);
+    this.previewing = true;
+    try {
+      const snapshot = input?.link !== undefined ? await fromLink(input.link, safePath, limit) : { files: input?.files };
+      if (snapshot.choices) return snapshot;
+      const item = snapshotPack(snapshot, entryName);
+      snapshot.files = snapshot.files.map(({path, data}) => ({path, data}));
+      const { entry, version } = item;
+      const text = item.files.find(f => f.path === entryName).bytes.toString('utf8');
+      this.dropPreview(version);
+      if (this.previews.size >= 4) this.dropPreview(this.previews.keys().next().value);
+      const timer = setTimeout(() => this.dropPreview(version), 300000).unref();
+      this.previews.set(version, { snapshot, timer, expires: Date.now() + 300000 });
+      return { entry, version, link: snapshot.link, markdown: text.slice(0,65536), truncated: text.length > 65536 };
+    } finally { this.previewing = false; }
+  }
+
+  saveSnapshot(version) {
+    const draft = this.previews.get(version);
+    if (!draft || draft.expires <= Date.now()) throw fail('Preview expired. Preview again.', 409);
+    const item = snapshotPack(draft.snapshot);
+    const file = this.snapshotFile(item.source.snapshotKey);
+    if (disk.existsSync(file) || this.items.has(item.id)) throw fail('Already imported. Remove the previous copy before replacing it.', 409);
+    check(this.items.size < 256);
+    disk.mkdirSync(path.dirname(file), {recursive:true, mode:0o700});
+    const temp = file + '.' + version + '.tmp';
+    try {
+      disk.writeFileSync(temp, JSON.stringify(draft.snapshot), {mode:0o600, flag:'wx'});
+      disk.renameSync(temp, file);
+    } finally { disk.rmSync(temp, {force:true}); }
+    this.dropPreview(version);
+    this.remember(item);
+    return { id: item.id };
+  }
+
+  removeSnapshot(id) {
+    const key = this.items.get(id)?.source.snapshotKey;
+    if (!key) throw fail('Imported Skill not found.', 404);
+    if (this.cfg.get().skillApprovals[id]) throw fail('Revoke access before removing this Skill.', 409);
+    disk.unlinkSync(this.snapshotFile(key));
+    this.items.delete(id);
   }
 
   validateAssignment(profile, previous) {
@@ -150,6 +242,13 @@ export class Skills {
     for (const [id, grant] of Object.entries(this.cfg.get().skillApprovals)) {
       this.items.set(id, { id, origin: grant.server || null, source: grant });
     }
+    const directory = path.join(this.cfg.dir, 'oauth');
+    if (disk.existsSync(directory)) for (const filename of disk.readdirSync(directory)) {
+      const key = /^_skill-([a-f0-9]{24})\.json$/.exec(filename)?.[1];
+      if (!key) continue;
+      try { this.remember(await this.readSnapshot(key)); }
+      catch { /* A damaged snapshot stays inaccessible without blocking gateway startup. */ }
+    }
   }
 
   server(id) {
@@ -159,6 +258,7 @@ export class Skills {
   }
 
   async load(source, wanted) {
+    if (source.snapshotKey) return this.readSnapshot(source.snapshotKey, wanted);
     if (!source.server) {
       check(this.root);
       return localPack(this.root, source.name, wanted);
@@ -212,7 +312,7 @@ export class Skills {
     const ids = new Set(next.map(x => x.id));
     check(ids.size === next.length);
     if (!uri) for (const [id, item] of this.items) {
-      if (item.origin !== (server || null) || ids.has(id)) continue;
+      if (item.source.snapshotKey || item.origin !== (server || null) || ids.has(id)) continue;
       if (!this.cfg.get().skillApprovals[id]) this.items.delete(id);
       else if (!server) this.freeze(id);
     }
@@ -240,7 +340,7 @@ export class Skills {
     const cfg = this.cfg.get();
     return [...this.items.values()].map(({ id, entry, origin, version, source }) => {
       const grant = cfg.skillApprovals[id];
-      return { id, server: origin, name: entry?.frontmatter.name || source.name || id,
+      return { id, server: origin, imported: !!source.snapshotKey, link: source.link, name: entry?.frontmatter.name || source.name || id,
         description: entry?.frontmatter.description, version: version || grant?.version,
         state: !grant ? 'pending' : grant.frozen || this.frozen.has(id) ? 'changed' : 'approved',
         profiles: cfg.profiles.filter(p => p.skillIds.includes(id)).map(p => p.id) };
@@ -263,7 +363,7 @@ export class Skills {
 
   async approve(id, version) {
     const item = await this.inspect(id);
-    if (item.version !== version) throw fail('Manifest changed. Inspect the new version before approval.', 409);
+    if (!this.items.has(id) || item.version !== version) throw fail('Manifest changed. Inspect the new version before approval.', 409);
     const cfg = this.cfg.get();
     this.cfg.save({ ...cfg, skillApprovals: { ...cfg.skillApprovals, [id]: { ...item.source, version } } });
     this.frozen.delete(id);
