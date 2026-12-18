@@ -2,6 +2,13 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.10.1] - 2026-12-18
+
+### Fixed
+
+- Keep connection actions aligned across long descriptions, OAuth states and disabled connections. Status badges now sit beside the connection name.
+- Keep related actions together in Skills and access profiles. Align tool permission summaries and activity log columns, and wrap long errors and targets on narrow screens.
+
 ## [0.10.0] - 2026-12-18
 
 ### Highlights
