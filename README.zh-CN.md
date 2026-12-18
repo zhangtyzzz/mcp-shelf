@@ -226,7 +226,7 @@ docker exec mcp-shelf node src/main.mjs doctor    # 也可以在容器内运行 
 
 ## 技能分发
 
-可从只读目录或 HTTP 上游[分发静态技能](docs/skills.zh-CN.md)。请逐个审核清单并分配给权限视角。客户端需支持 MCP `2026-07-28` 和 Skills 扩展。
+可从 skills.sh、公开 GitHub、本机文件夹、只读服务器目录或 HTTP 上游[分发静态技能](docs/skills.zh-CN.md)。请逐个审核清单并分配给权限视角。客户端需支持 MCP `2026-07-28` 和 Skills 扩展。
 
 ## 备份与恢复
 

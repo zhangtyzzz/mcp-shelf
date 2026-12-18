@@ -1378,12 +1378,14 @@ dialog header small {
     height: 14px;
   }
   .top {
+    flex-wrap: wrap;
     min-height: 42px;
     padding: 10px 14px 4px;
   }
   #content {
     padding: 12px 12px 44px;
   }
+  .top-right { flex-wrap: wrap; }
   .hero {
     align-items: start;
   }
@@ -1521,3 +1523,32 @@ dialog header small {
   .profile-row .mini { padding-inline: 8px; min-height: 36px; }
   .profile-extra .actions { justify-content: flex-start; }
 }
+
+.skill-stack { gap: 20px; grid-template-columns: minmax(0, 1fr); }
+.skill-stack .panel { min-width: 0; overflow-wrap: anywhere; }
+.skill-import, .skill-form, .skill-preview, .skill-selected { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; }
+.skill-stack .inside { padding-block: 20px; }
+.skill-stack .inside p { margin: 0; line-height: 1.6; }
+.skill-switch { display: flex; flex-wrap: wrap; gap: 6px; }
+.skill-switch button { box-shadow: none; color: var(--muted); background: transparent; border-color: transparent; }
+.skill-switch button[aria-pressed=true] { color: var(--accent); background: var(--accent-soft); border-color: var(--accent-border); }
+.skill-controls { display: flex; gap: 12px; align-items: center; }
+.skill-controls > :is(select,input) { flex: 1; min-width: 0; }
+.skill-controls button { flex: none; }
+.skill-preview:empty, .skill-selected:empty { display: none; }
+.skill-preview { border-top: 1px solid var(--glass-border); padding-top: 16px; }
+.skill-stack .snippet { max-height: 300px; overflow: auto; white-space: pre-wrap; margin: 0; }
+.skill-stack [role=alert] { color: var(--red); }
+.skill-stack a, .skill-stack summary { font-size: 13px; cursor: pointer; color: var(--accent); }
+.skill-stack article { display: grid; gap: 10px; grid-template-columns: minmax(0, 1fr); }
+.skill-stack article + article { border-top: 1px solid var(--glass-border); }
+.skill-stack article > div:empty { display: none; }
+.skill-empty { color: var(--muted); font-size: 13px; margin: 0; padding: 30px 18px; text-align: center; }
+@media (max-width: 740px) {
+  .skill-controls { flex-direction: column; align-items: stretch; }
+  .skill-controls > :is(select,input) { flex: auto; }
+  .skill-switch button { padding-inline: 7px; }
+}
+.skill-row-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; }
+.skill-review { display: grid; gap: 12px; grid-template-columns: minmax(0, 1fr); }
+.skill-review button { justify-self: start; }

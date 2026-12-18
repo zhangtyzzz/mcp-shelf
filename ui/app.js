@@ -1443,22 +1443,123 @@ function clients() {
   ];
 }
 
+function skillOrigin(item) {
+  return item.server || (item.link ? 'GitHub' : t(item.imported ? 'skills.upload' : 'skills.local'));
+}
+
+function skillImporter() {
+  const modes = ['link', 'upload', 'discover'];
+  const form = el('div', { class: 'skill-form' });
+  const preview = el('div', { class: 'skill-preview', 'aria-live': 'polite' });
+  let generation = 0;
+  const clear = () => { generation++; preview.replaceChildren(); };
+  const switches = modes.map(mode => btn(t('skills.' + mode), () => select(mode), 'mini', 'import-' + mode));
+
+  async function show(data, ticket) {
+    preview.replaceChildren(hint(t('skills.loading')));
+    try {
+      const result = await request('skills/preview', 'POST', data);
+      if (ticket !== generation) return;
+      if (result.choices) {
+        const choice = el('select', { 'aria-label': t('skills.choose') },
+          result.choices.map(x => el('option', { value: x.url }, x.label)));
+        preview.replaceChildren(hint(t('skills.choose')), el('div', {class:'skill-controls'}, choice,
+          asyncBtn(t('skills.preview'), () => show({ link: choice.value }, ++generation), 'primary')));
+        return;
+      }
+      const { entry, version, link, markdown, truncated } = result;
+      const names = entry.resources.map(r => decodeURIComponent(r.uri.split('/').slice(4).join('/')));
+      preview.replaceChildren(
+        el('strong', {}, entry.frontmatter.name), hint(entry.frontmatter.description),
+        ...(link ? [el('a', { href: link, target:'_blank', rel:'noopener noreferrer' }, link)] : []),
+        el('details', {}, el('summary', {}, t('skills.files', { count: names.length })),
+          el('pre', {class:'snippet'}, names.join('\n'))),
+        el('pre', {class:'snippet'}, markdown + (truncated ? '\n…' : '')),
+        hint(t('skills.pendingHint')),
+        actions(btn(t('skills.save'), e => run(e, () => request('skills/import', 'POST', { version }), t('skills.added')), 'primary'),
+          btn(t('dialog.close'), clear)));
+    } catch (err) {
+      if (ticket === generation && !err.handled) preview.replaceChildren(el('p', {role:'alert'}, err.message));
+    }
+  }
+
+  function select(mode) {
+    clear();
+    switches.forEach((b,i) => b.setAttribute('aria-pressed', String(modes[i] === mode)));
+    if (mode === 'link') {
+      const link = el('input', { type:'url', 'aria-label':t('skills.link'), placeholder:'https://skills.sh/vercel-labs/skills/find-skills',
+        on: { input: clear } });
+      const submit = asyncBtn(t('skills.preview'), () => {
+        if (!link.value.trim()) { link.focus(); return; }
+        return show({link:link.value.trim()}, ++generation);
+      }, 'primary');
+      link.onkeydown = e => { if (e.key === 'Enter' && !e.isComposing) submit.click(); };
+      form.replaceChildren(hint(t('skills.linkHint')), el('div', {class:'skill-controls'}, link, submit));
+    } else if (mode === 'upload') {
+      const selected = el('div', {class:'skill-selected'});
+      function picker(folder) {
+        const input = el('input', { type:'file', hidden:'', ...(folder ? {webkitdirectory:''} : {accept:'.md'}) });
+        input.onchange = () => {
+          clear();
+          const files = Array.from(input.files);
+          input.value = '';
+          if (!files.length) return;
+          const paths = files.map(f => folder ? f.webkitRelativePath.split('/').slice(1).join('/') : f.name);
+          if (!paths.includes('SKILL.md') || files.length > 512 || files.reduce((n,f) => n+f.size, 0) > 16777216 ||
+              paths.some(p => p.split('/').some(s => s.startsWith('.') || /^(?:credentials|secrets?|id_rsa|id_ed25519|private[-_]key)(?:\.|$)|\.(?:pem|key|p12|pfx|jks|env)$/i.test(s)))) {
+            selected.replaceChildren(el('p', {role:'alert'}, t('skills.invalid')));
+            return;
+          }
+          selected.replaceChildren(el('pre', {class:'snippet'}, paths.join('\n')), hint(t('skills.uploadHint')),
+            asyncBtn(t('skills.send'), async () => {
+              const ticket = ++generation;
+              const payload = [];
+              for (const [i,file] of files.entries()) {
+                const bytes = new Uint8Array(await file.arrayBuffer());
+                let text = '';
+                for (let j=0; j<bytes.length; j+=16384) text += String.fromCharCode(...bytes.subarray(j,j+16384));
+                payload.push({path:paths[i],data:btoa(text)});
+              }
+              if (ticket === generation) await show({files:payload}, ticket);
+            }, 'primary'));
+        };
+        return [input, btn(t(folder ? 'skills.folder' : 'skills.file'), () => input.click())];
+      }
+      form.replaceChildren(hint(t('skills.fileHint')), actions(picker(true), picker(false)), selected);
+    } else {
+      const source = el('select', { 'aria-label': t('skills.source') },
+        el('option', { value: '' }, t('skills.local')),
+        state.servers.filter(s => s.transport === 'http' && s.enabled)
+          .map(s => el('option', { value: s.id }, s.label + ' (' + s.id + ')')));
+      const uri = el('input', { placeholder: 'skill://…/SKILL.md', 'aria-label': t('skills.uri'), hidden: '' });
+      const info = hint('');
+      const refresh = btn(t('skills.refresh'), e => run(e, () => request('skills/refresh', 'POST', {
+        server: source.value || undefined, uri: source.value && uri.value || undefined
+      }), out => out.rejected.length ? t('skills.rejected', { names: out.rejected.join(', ') }) : t('toast.refreshed')), 'primary');
+      source.onchange = () => {
+        uri.hidden = !source.value;
+        uri.value = '';
+        refresh.disabled = !source.value && !state.skillsRootConfigured;
+        info.textContent = t(source.value ? 'skills.remote' : refresh.disabled ? 'skills.setup' : 'skills.configured');
+      };
+      source.onchange();
+      form.replaceChildren(info, el('div', { class:'skill-controls' }, source, uri, refresh));
+    }
+  }
+  select('link');
+  return panel(t('skills.add'), null, el('div', {class:'inside skill-import'},
+    el('div', {class:'skill-switch', role:'group', 'aria-label':t('skills.source')}, switches), form, preview));
+}
+
 function skillsView() {
-  const source = el('select', { 'aria-label': t('skills.source') },
-    el('option', { value: '' }, t('skills.local')),
-    state.servers.filter(s => s.transport === 'http' && s.enabled)
-      .map(s => el('option', { value: s.id }, s.label + ' (' + s.id + ')')));
-  const uri = el('input', { placeholder: 'skill://…/SKILL.md', 'aria-label': t('skills.uri'), hidden: true });
-  source.onchange = () => { uri.hidden = !source.value; };
-  const refresh = btn(t('skills.refresh'), e => run(e, () => request('skills/refresh', 'POST', {
-    server: source.value || undefined, uri: source.value && uri.value || undefined
-  }), out => out.rejected.length ? t('skills.rejected', { names: out.rejected.join(', ') }) : t('toast.refreshed')), 'primary');
   const rows = state.skills.map(item => {
     const route = 'skills/' + item.id;
-    const details = el('div');
+    const details = el('div', {class:'skill-review'});
     const review = asyncBtn(t('skills.inspect'), async () => {
-      const { entry, version } = await request(route);
+      if (details.childElementCount) { details.replaceChildren(); return; }
+      const { entry, version, markdown } = await request(route);
       details.replaceChildren(
+        ...(markdown ? [el('pre', {class:'snippet'}, markdown)] : []),
         el('pre', { class: 'snippet' }, JSON.stringify(entry, null, 2)),
         hint(t('skills.warning')),
         btn(t('skills.approve'), e => run(e, () => request(route + '/approve', 'POST', { version }),
@@ -1469,17 +1570,20 @@ function skillsView() {
       if (confirm(t('skills.confirm', { name: item.name }))) run(e, () => request(route + '/revoke', 'POST'), t('skills.saved'));
     }, 'mini danger');
     return el('article', { class: 'inside' },
-      actions(el('b', {}, item.name), pill(item.server || t('skills.local')),
-        pill(t('skills.' + item.state), item.state === 'approved' ? 'ok' : 'warn'),
-        review, item.state === 'pending' ? null : revoke),
+      el('div', {class:'skill-row-head'}, actions(el('b', {}, item.name), pill(skillOrigin(item)),
+        pill(t('skills.' + item.state), item.state === 'approved' ? 'ok' : 'warn')),
+        actions(review, item.state === 'pending' ? null : revoke,
+        item.imported && item.state === 'pending' ? btn(t('skills.remove'), e => {
+          if (confirm(t('skills.removeConfirm', {name:item.name}))) run(e, () => request(route, 'DELETE'), t('skills.removed'));
+        }, 'mini danger') : null)),
+      item.link ? el('a', {href:item.link, target:'_blank', rel:'noopener noreferrer'}, item.link) : null,
       el('p', {}, item.description || item.id),
       hint(t('skills.profiles', { names: item.profiles.join(', ') || '—' })), details);
   });
   return [
     hero(t('skills.kicker'), t('nav.skills'), t('skills.sub')),
-    panel(t('skills.source'), null, el('div', { class: 'inside' },
-      actions(source, uri, refresh), hint(t(state.skillsRootConfigured ? 'skills.configured' : 'skills.setup')))),
-    panel(t('skills.catalog'), null, rows.length ? rows : el('p', { class: 'inside' }, t('skills.empty')))
+    el('div', {class:'stack skill-stack'}, skillImporter(),
+      panel(t('skills.catalog'), pill(String(rows.length)), rows.length ? rows : el('p', { class: 'skill-empty' }, t('skills.empty'))))
   ];
 }
 
@@ -1910,7 +2014,7 @@ function openProfileEditor(pr, button) {
   $('#profile-skills-section').hidden = !options.length;
   $('#profile-skills').replaceChildren(...options.map(x => el('label', { class: 'check' },
     el('input', { type: 'checkbox', name: 'skill', value: x.id, checked: pr?.skillIds.includes(x.id) || false }),
-    x.name + ' (' + (x.server || t('skills.local')) + ')')));
+    x.name + ' (' + (skillOrigin(x)) + ')')));
   updateProfileScope();
   profileDialog.showModal();
   (pr ? pf('label') : pf('id')).focus();

@@ -4,6 +4,14 @@
 
 MCP Shelf 通过带认证的 Streamable HTTP 权限视角分发[静态 Agent Skills](https://modelcontextprotocol.io/extensions/skills/overview)。每个技能包含 SKILL.md 和可选的配套文件。Shelf 不执行文件，也不会修改已安装的技能。
 
+## 从链接或本机导入
+
+在「技能」中选择「链接导入」，粘贴 skills.sh 技能详情页（如 `https://skills.sh/vercel-labs/skills/find-skills`），或公开 GitHub 仓库、文件夹、SKILL.md 链接。Shelf 读取公开仓库目录，用 Git 文件标识校验下载内容。有多个候选时，按提示选择文件夹。请核对实际来源、名称、正文与配套文件。链接本身不代表安全审核。不支持私有仓库、重定向和名称带斜杠的分支。GitHub 限流时可改用本机导入。
+
+选择「本机导入」可以上传单个技能文件夹及其参考资料，也能单选独立的 `SKILL.md`。**上传预览前**检查文件是否含隐私、隐藏文件、密钥和嵌套仓库。上限为 512 个文件、合计 16 MiB，反向代理可能对编码后的请求另有限制。「从已有来源发现」用于扫描服务器目录或已有 MCP 连接。
+
+确认「加入技能目录」后才保存副本。服务器最多暂存四次预览，五分钟后过期。审核清单并授权后，到「接入 Agent」把技能分配给视角。副本不会自动更新。需要替换时，先撤销授权再移除副本，重新导入并分配。原始文件不受影响。副本保存在数据目录的 `oauth/_skill-*.json`，请私下备份完整数据目录。导出的配置不含副本和授权。恢复配置后副本保留，须重新审核。
+
 ## 从本地目录发布
 
 1. 启动时设置只读父目录。例如运行 `MCP_SHELF_SKILLS_ROOT=/srv/skills mcp-shelf serve`，即可发现 `/srv/skills/review/SKILL.md`。Docker 使用只读挂载，环境变量填写容器内路径。默认关闭本地发现。

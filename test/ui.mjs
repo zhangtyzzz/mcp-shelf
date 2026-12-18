@@ -214,6 +214,45 @@ try {
   await p.getByText('No activity yet', { exact: true }).waitFor();
 
   await p.locator('[data-view="skills"]').click();
+  const checkSkillsLayout = async () => {
+    const panels = await p.locator('.skill-stack > .panel').evaluateAll(elements =>
+      elements.map(el => el.getBoundingClientRect().toJSON()));
+    assert.equal(panels.length, 2);
+    assert.ok(panels[1].top - panels[0].bottom >= 16);
+    assert.ok(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  };
+  await p.getByRole('button', {name:'Preview',exact:true}).waitFor();
+  await checkSkillsLayout();
+  await p.setViewportSize({width:320,height:850});
+  await checkSkillsLayout();
+  await p.setViewportSize({width:390,height:850});
+  await p.locator('#lang-select').selectOption('zh-CN');
+  await p.getByRole('button', {name:'本机导入'}).click();
+  await checkSkillsLayout();
+  // Chromium headless shell cannot open an OS directory picker. Supply its FileList.
+  await p.locator('input[webkitdirectory]').evaluate((input, markdown) => {
+    const transfer = new DataTransfer();
+    for (const [name, text] of [['SKILL.md',markdown],['refs/guide.md','Example']]) {
+      const file = new File([text], name.split('/').pop());
+      Object.defineProperty(file, 'webkitRelativePath', {value:'review/'+name});
+      transfer.items.add(file);
+    }
+    input.files = transfer.files;
+    input.dispatchEvent(new Event('change'));
+  }, fs.readFileSync(path.join(skillsRoot,'review','SKILL.md'),'utf8'));
+  await p.getByText(/refs\/guide.md/).waitFor();
+  await p.getByRole('button', {name:'上传并预览'}).click();
+  await p.getByRole('button', {name:'加入技能目录'}).waitFor();
+  assert.doesNotMatch(await p.locator('.skill-preview').innerText(), /\bnull\b/);
+  await p.getByRole('button', {name:'加入技能目录'}).click();
+  await p.getByText('待授权',{exact:true}).waitFor();
+  await checkSkillsLayout();
+  await p.locator('#lang-select').selectOption('en');
+  p.once('dialog', dialog => dialog.accept());
+  await p.locator('.skill-stack').getByRole('button', {name:'Remove',exact:true}).click();
+  await p.locator('.skill-empty').waitFor();
+  await p.setViewportSize({width:1360,height:880});
+  await p.getByRole('button', {name:'Discover', exact:true}).click();
   await p.getByRole('button', {name:'Discover Skills'}).click();
   await p.getByRole('button', {name:'Review manifest'}).click();
   await p.getByText(/sha256:/).waitFor();
@@ -231,7 +270,7 @@ try {
   const pd = p.getByRole('dialog');
   await pd.getByLabel('Profile ID').fill('vps-demo');
   await pd.getByLabel('Display Name').fill('VPS Demo');
-  await pd.getByLabel('review (Local directory)').check();
+  await pd.getByLabel('review (Server directory)').check();
   assert.equal(await pd.getByLabel('Connection Access').inputValue(), 'selected');
   await pd.getByLabel('Connection Access').selectOption('all');
   await pd.getByLabel('Local Demo (demo)').waitFor({ state: 'hidden' });
@@ -239,7 +278,7 @@ try {
   const profile = p.locator('article').filter({ hasText: 'VPS Demo' });
   await profile.getByText(/All enabled connections/).waitFor();
   await profile.getByRole('button', { name: 'Edit', exact: true }).click();
-  assert.equal(await pd.getByLabel('review (Local directory)').isChecked(), true);
+  assert.equal(await pd.getByLabel('review (Server directory)').isChecked(), true);
   await pd.getByLabel('Connection Access').selectOption('selected');
   await pd.getByLabel('Local Demo (demo)').waitFor();
   await pd.getByRole('button', { name: 'Save Profile' }).click();
@@ -267,7 +306,7 @@ try {
   assert.equal(await pd.getByLabel('echo', { exact: true }).isChecked(), true);
   await rule.selectOption('none');
   assert.match(await preview.textContent(), /Tools · 0/);
-  assert.equal(await pd.getByLabel('review (Local directory)').isChecked(), true);
+  assert.equal(await pd.getByLabel('review (Server directory)').isChecked(), true);
   await rule.selectOption('custom');
   await p.setViewportSize({ width: 390, height: 844 });
   assert.ok(await pd.locator('.form-inner').evaluate(el => el.scrollWidth <= el.clientWidth));
