@@ -2,9 +2,21 @@
 
 All notable changes to this project will be documented in this file.
 
-## [0.10.0-alpha.10] - 2026-12-18
+## [0.10.0] - 2026-12-18
 
-- Retry failed catalog reads on demand in Gateway and Direct. A failed startup read no longer blocks the first request. Keep the last complete directory during outages and check live access before forwarding a call once.
+### Highlights
+
+- Choose Gateway for progressive discovery or Direct to expose permitted tools across multiple connections. Switching modes preserves tool rules, Skills, URLs and credentials. [Profile guide](docs/access.md)
+- Set per-connection rules for each profile. Inherit global approvals, select individual tools or allow none. Inspect effective access from the CLI and detect conflicting edits.
+- Import Skills from skills.sh, GitHub, a device, a server directory or an upstream MCP connection. Review changes, publish a version, roll back snapshots and distribute Skills independently of tool permissions. [Skills guide](docs/skills.md)
+- Keep the last complete directory during outages. After one startup read, failed catalogs recover on demand. Calls are never automatically replayed.
+- Compare tool definitions and mark changes read individually or in bulk. The workbench and CLI share the same approvals.
+
+### Before upgrading from 0.9.x
+
+- **Review trusted tools.** An approved name on the same connection stays authorized when its definition changes. This can restore access to previously blocked tools. New names still require approval. Changing the endpoint, command or authentication resets approvals.
+- **Back up the private data directory.** The first start migrates configuration to v3 and keeps a private copy of the old configuration. Older binaries cannot load v3. Use a compatible data snapshot to downgrade.
+- Export a new backup after upgrading. Restore accepts backup format v2 only and clears Skill approvals and assignments. Keep Skill sources available for reapproval.
 
 ## [0.10.0-alpha.9] - 2026-12-18
 
