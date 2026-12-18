@@ -35,19 +35,13 @@ export function currentProfile(config, profile) {
     p.toolMode === profile.toolMode);
 }
 
-export function drifted(server, tool) {
-  const locked = server.approvedHashes?.[tool.name];
-  return Boolean(server.allowlist.includes(tool.name) && locked && tool.schemaHash && locked !== tool.schemaHash);
-}
-
 // A stable reason code lets the admin API explain denials without leaking the
 // catalog through the client API. Calls still require a live validated schema.
-export function toolDecision(config, profile, server, tool, mode = profile?.toolMode) {
+export function toolDecision(profile, server, tool) {
   if (profile === undefined || !server || !profileAllows(profile, server.id)) return 'outside_scope';
   if (!server.enabled) return 'disabled';
   if (!server.allowlist.includes(tool.name)) return 'not_approved';
   if (!profileAllowsTool(profile, server.id, tool.name)) return 'excluded';
-  if ((mode === 'direct' || config.settings.strictSchemaDrift !== false) && drifted(server, tool)) return 'drifted';
   return 'allowed';
 }
 

@@ -514,12 +514,22 @@ try {
   // Mocked server responses: icon filtering, unknown setting values, non-JSON errors,
   // and central handling of an expired admin session.
   await p.setViewportSize({ width: 1360, height: 880 });
+  let unread = true;
+  await p.route('**/api/tool-changes', async route => {
+    const body = route.request().postDataJSON();
+    assert.equal(body.name, 'changed');
+    if (body.readHash === 'new') unread = false;
+    await route.fulfill({ json: { hash: 'new', fields: [
+      {path:['description'],before:'Original text',after:'Updated <img src=x> text'},
+      {path:['inputSchema','properties','long'.repeat(32)],after:{type:'string'}}
+    ] } });
+  });
   const decorate = async route => {
     const response = await route.fetch();
     const state = await response.json();
     const demo = state.servers.find(s => s.id === 'demo');
     demo.allowlist = ['echo', 'changed'];
-    demo.tools.push({ ...demo.tools[0], tool_id:'demo/changed', name:'changed', schemaDrifted:true });
+    demo.tools.push({ ...demo.tools[0], tool_id:'demo/changed', name:'changed', definitionChanged:unread });
     for (const tool of demo.tools) {
       if (tool.name === 'add') {
         tool.title = 'LongTitle'.repeat(15);
@@ -539,13 +549,23 @@ try {
   const cardOf = id => p.locator('.tool').filter({ has: p.getByRole('heading', { name: id, exact: true }) });
   assert.equal(await cardOf('demo/echo').locator('img').count(), 0);
   assert.equal(await cardOf('demo/add').locator('img.tool-icon').count(), 1);
-  // Long copy and a separate re-approval action must not move the access columns.
+  // Long copy and a definition notice must not move the access columns.
   for (const locale of ['zh-CN', 'en']) {
     await p.locator('#lang-select').selectOption(locale);
-    await cardOf('demo/changed').locator('[data-key="reapprove:demo/changed"]').waitFor();
+    await cardOf('demo/changed').locator('[data-key="changes:demo/changed"]').waitFor();
     for (const width of [1360, 850, 390, 320]) {
       await p.setViewportSize({width, height:880});
-      const bulk = await p.locator('#tool-results .panel-head button').evaluateAll(buttons =>
+      const changeButton = cardOf('demo/changed').locator('.change-link');
+      await changeButton.click();
+      const changes = p.locator('dialog.tool-changes');
+      await changes.waitFor();
+      assert.equal(await changes.locator('img').count(), 0);
+      assert.match(await changes.innerText(), /Original text/);
+      assert.match(await changes.innerText(), /Updated <img src=x> text/);
+      assert.ok(await changes.locator('.changes-body').evaluate(r => r.scrollWidth <= r.clientWidth));
+      await p.keyboard.press('Escape');
+      assert.ok(await cardOf('demo/changed').locator('.pill.ok').isVisible());
+      const bulk = await p.locator('#tool-results .panel-head > .actions button').evaluateAll(buttons =>
         buttons.map(b => b.getBoundingClientRect().top));
       assert.equal(bulk.length, 2);
       assert.equal(bulk[0], bulk[1]);
@@ -568,6 +588,13 @@ try {
       assert.ok(await p.locator('.tool').evaluateAll(rows => rows.every(r => r.scrollWidth <= r.clientWidth)));
     }
   }
+  await p.locator('[data-key="changed-only"]').click();
+  assert.equal(await p.locator('.tool').count(), 1);
+  await cardOf('demo/changed').locator('.change-link').click();
+  await p.locator('[data-key="mark-read"]').click();
+  await cardOf('demo/add').waitFor();
+  assert.equal(await p.locator('#tool-results .change-link').count(), 0);
+  assert.ok(await cardOf('demo/changed').locator('.pill.ok').isVisible());
   await p.setViewportSize({width:1360, height:880});
   await p.getByRole('button', { name: /Activity/ }).click();
   assert.equal(await p.getByRole('combobox', { name: 'Max entries' }).inputValue(), '123');

@@ -85,13 +85,13 @@ test('CLI drives every workbench action against a local gateway', { timeout: 60_
   assert.equal(dup.code, 1);
   assert.match(dup.err, /already exists/);
 
-  // Approve by ID and by annotation; definition hashes are locked like the workbench
+  // Approve by ID and by annotation; definitions are tracked like the workbench
   assert.equal((await run(['tool', 'approve', 'demo/echo'])).code, 0);
   const missing = await run(['tool', 'approve', 'demo/nope']);
   assert.equal(missing.code, 1);
   assert.match(missing.err, /Not discovered/);
   const ro = (await run(['tool', 'approve', '--server', 'demo', '--read-only', '--json'])).json();
-  assert.deepEqual(ro, { approved: ['demo/add'], alreadyApproved: ['demo/echo'], drifted: [] });
+  assert.deepEqual(ro, { approved: ['demo/add'], alreadyApproved: ['demo/echo'], changed: [] });
   const saved = app.config.get().servers.find((s) => s.id === 'demo');
   assert.deepEqual([...saved.allowlist].sort(), ['add', 'echo']);
   assert.match(saved.approvedHashes.echo, /^[0-9a-f]{12}$/);
@@ -101,7 +101,22 @@ test('CLI drives every workbench action against a local gateway', { timeout: 60_
   assert.deepEqual(tools.map((x) => x.tool_id).sort(), ['demo/add', 'demo/echo']);
   const tool = (await run(['tool', 'get', 'demo/echo', '--json'])).json();
   assert.equal(tool.inputSchema.required[0], 'text');
-  assert.equal(tool.lockedHash, saved.approvedHashes.echo);
+  assert.equal(tool.baselineHash, saved.approvedHashes.echo);
+
+  // Hash-only installations retain grants and can clear notices independently.
+  const old = app.config.get();
+  app.config.save({ ...old, toolSnapshots:{}, servers:[{ ...saved,
+    approvedHashes:{ ...saved.approvedHashes, echo:'000000000000' } }] });
+  await run(['server','refresh','demo']);
+  const changed = (await run(['tool','list','--state','changed','--json'])).json();
+  assert.deepEqual(changed.map(t => [t.name,t.state]), [['echo','approved']]);
+  const notice = (await run(['tool','get','demo/echo','--json'])).json().changes;
+  assert.equal(notice.incomplete,true);
+  assert.deepEqual(notice.fields,[]);
+  assert.deepEqual(notice.current.inputSchema,tool.inputSchema);
+  assert.deepEqual((await run(['tool','mark-read','demo/echo','--json'])).json().read,['demo/echo']);
+  assert.deepEqual((await run(['tool','list','--state','changed','--json'])).json(),[]);
+  assert.deepEqual(app.config.get().servers[0].allowlist,saved.allowlist);
 
   // Playground call and description override
   const call = (await run(['tool', 'call', 'demo/add', '--args', '{"a":2,"b":3}', '--json'])).json();

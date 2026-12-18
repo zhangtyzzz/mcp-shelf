@@ -1017,6 +1017,13 @@ export async function launch({
         return json(201, { ok: true });
       }
 
+      if (method === 'POST' && route === '/api/tool-changes') {
+        const { server, name, readHash } = (await readBody(req)) || {};
+        const connection = cfg.get().servers.find(s => s.id === server);
+        if (!connection) throw fail('Connection not found.', 404);
+        return json(200, cat.changes(connection, name, readHash));
+      }
+
       const match = /^\/api\/servers\/([a-z][a-z0-9_-]{0,47})(\/(?:refresh|oauth\/start|oauth\/logout))?$/.exec(route);
       if (match) {
         const [, id, action] = match;
@@ -1046,7 +1053,8 @@ export async function launch({
           return json(200, { ok: true });
         }
         if (!action && method === 'DELETE') {
-          cfg.save({ ...now, servers: now.servers.filter((s) => s.id !== id) });
+          const toolSnapshots = Object.fromEntries(Object.entries(now.toolSnapshots || {}).filter(([key]) => !key.startsWith(id + '/')));
+          cfg.save({ ...now, toolSnapshots, servers: now.servers.filter((s) => s.id !== id) });
           skills.invalidate(id);
           oauthStore.clear(id);
           cat.invalidate(id);
@@ -1059,20 +1067,12 @@ export async function launch({
           if (changed) {
             next = { ...next, allowlist: [], approvedHashes: Object.create(null), overrides: Object.create(null) };
           } else {
-            // Auto-lock schemaHash for newly approved or explicitly re-approved tools
-            const hashes = Object.assign(Object.create(null), old.approvedHashes || {}, next.approvedHashes || {});
-            for (const toolNameStr of next.allowlist) {
-              const curHash = cat.currentHash(id, toolNameStr);
-              if (curHash && (!hashes[toolNameStr] || data?.reapproveTool === toolNameStr)) {
-                hashes[toolNameStr] = curHash;
-              }
-            }
-            for (const k of Object.keys(hashes)) {
-              if (!next.allowlist.includes(k)) delete hashes[k];
-            }
-            next = { ...next, approvedHashes: hashes };
+            // Only the server may advance the comparison point. An edit from a
+            // stale tab must not erase a change or restore a revoked snapshot.
+            next.approvedHashes = Object.fromEntries(Object.entries(old.approvedHashes || {})
+              .filter(([name]) => next.allowlist.includes(name)));
           }
-          cfg.save({ ...now, servers: now.servers.map((s) => (s.id === id ? next : s)) });
+          cat.saveConnection(next);
           if (changed) skills.invalidate(id);
           if (changed || old.enabled !== next.enabled) cat.invalidate(id);
           if (!cat.notifyIfChanged()) refreshToolStreams();

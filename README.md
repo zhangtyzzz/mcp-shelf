@@ -125,7 +125,7 @@ See [deploy/Caddyfile.example](deploy/Caddyfile.example) for a 5-line automatic 
 
 ## CLI for AI agents
 
-MCP Shelf ships a first-class CLI, so anything a person can do in the workbench an agent can do from a shell. Admin commands call the same REST API as the workbench, which keeps approval locks, drift protection and `tools/list_changed` notifications identical.
+MCP Shelf ships a first-class CLI, so anything a person can do in the workbench an agent can do from a shell. Admin commands call the same REST API as the workbench, which keeps tool permissions, definition notices and `tools/list_changed` notifications identical.
 
 ```sh
 npm link                      # once, from the repo: puts `mcp-shelf` on PATH
@@ -201,7 +201,7 @@ docker exec mcp-shelf node src/main.mjs doctor    # or run the CLI inside the co
 | Run & deploy | `start`, `stop`, `serve`, `status`, `doctor`, `deploy docker` |
 | Remote sign-in | `login`, `logout` |
 | Connections | `server list`, `server get`, `server add`, `server update`, `server enable`, `server disable`, `server remove`, `server refresh`, `server oauth`, `server oauth-reset`, `templates` |
-| Tools | `tool list`, `tool get`, `tool approve`, `tool revoke`, `tool reapprove`, `tool describe`, `tool call` |
+| Tools | `tool list`, `tool get`, `tool approve`, `tool revoke`, `tool mark-read`, `tool describe`, `tool call` |
 | Access profiles | `profile list`, `profile access`, `profile add`, `profile update`, `profile remove`, `profile token`, `profile rotate` |
 | Connect agents | `connect`, `stdio`, `token show`, `token rotate` |
 | Backup | `export`, `import`, `restore` |
@@ -234,7 +234,7 @@ The web workbench ships with built-in, zero-dependency i18n (**English** default
 - Shelf stores local configuration at `~/.config/mcp-shelf/config.json` (mode `0600`). Environment credentials are referenced by name through `envKeys` and `bearerEnv`. Private endpoint URLs and pasted Bearer tokens are encrypted. Shelf stores OAuth tokens separately from configuration backups.
 - Local mode binds strictly to `127.0.0.1` with `Host`, `Origin`, `Sec-Fetch-Site`, and CSRF checks.
 - Newly discovered tools are blocked by default. Changing an upstream command, URL, or credential setting automatically resets approvals.
-- Approving a tool locks a fingerprint of its full definition: input and output schemas, title, description, and annotations. With strict drift protection on, any later change blocks the tool until you re-approve it.
+- A tool keeps its approval under the same connection and name, including when upstream behavior changes. **Tool Catalog → View changes** compares definitions. Revoke access if you no longer trust the tool. New names require approval.
 - Encryption at rest protects `config.json` and downloaded backups. The encryption key, upstream OAuth tokens, and session state live in the `oauth/` folder of the data directory with mode `0600`. Anyone who can read that folder as the Shelf user can use these credentials.
 - Request body limit 1 MiB, upstream output limit 512 KB, discovery timeout 12s, tool call timeout 30s, no automatic write retries.
 

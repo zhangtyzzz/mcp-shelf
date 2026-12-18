@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.10.0-alpha.7] - 2026-12-18
+
+- Keep Gateway and Direct access for approved names across definition changes. This also restores previously blocked tools on upgrade. Check upstreams you trust and revoke individual tools as needed.
+- Filter changed tools, compare fields, and mark notices as read in the catalog or CLI. Remove the strict setting and reapproval command. Older hash-only approvals cannot show historical values.
+- Keep the search icon out of the approved-only checkbox.
+
 ## [0.10.0-alpha.6] - 2026-12-18
 
 - Align tool access badges and buttons across the catalog. Long descriptions use the full row, and narrow screens keep the access controls together below the title.

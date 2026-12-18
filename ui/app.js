@@ -81,6 +81,7 @@ let viewNavigation = 0;
 let q = '';
 let filter = '';
 let allowOnly = false;
+let changesOnly = false;
 let logSourceFilter = '';
 let logAutoRefresh = false;
 let logPollTimer = null;
@@ -541,6 +542,38 @@ async function batchToggle(rows, allow) {
   }
 }
 
+async function showToolChanges(server, tool) {
+  const ref = { server: server.id, name: tool.name };
+  const diff = await request('tool-changes', 'POST', ref);
+  const value = v => v === undefined ? '—' : typeof v === 'string' && v ? v : JSON.stringify(v, null, 2);
+  const dialog = el('dialog', { class: 'tool-changes', 'aria-labelledby': 'change-title' },
+    el('header', {}, el('div', {}, el('small', {}, t('tools.changed')),
+      el('h2', { id: 'change-title', class: 'mono' }, tool.tool_id))),
+    el('div', { class: 'changes-body' },
+      hint(t('tools.accessKept')),
+      diff.incomplete ? hint(t('tools.noBaseline')) : null,
+      diff.fields.map(({ path, before, after }) => el('section', {},
+        el('strong', {}, t('tools.field.' + path[0])),
+        path.length > 1 ? el('code', {}, path.slice(1).join(' › ')) : null,
+        el('div', { class: 'change-pair' },
+          el('div', {}, el('span', { class: 'sub' }, t('tools.before')), el('pre', {}, value(before))),
+          el('div', {}, el('span', { class: 'sub' }, t('tools.after')), el('pre', {}, value(after)))))),
+      diff.truncated ? hint(t('tools.moreChanges')) : null,
+      !diff.fields.length ? el('section', {}, el('strong', {}, t('tools.after')),
+        el('pre', {}, value(diff.current))) : null),
+    el('footer', {},
+      btn(t('dialog.close'), () => dialog.close()),
+      btn(t('tools.markRead'), e => {
+        dialog.close();
+        pendingFocusKey = 'allow:' + tool.tool_id;
+        run(e, () => request('tool-changes', 'POST', { ...ref, readHash: diff.hash }), t('tools.read'));
+      }, 'primary', 'mark-read'))
+  );
+  dialog.addEventListener('close', () => dialog.remove(), { once: true });
+  document.body.append(dialog);
+  dialog.showModal();
+}
+
 function toolCard(s, tl) {
   const has = s.allowlist.includes(tl.name);
   const isOpen = expandedTools.has(tl.tool_id);
@@ -723,7 +756,7 @@ function toolCard(s, tl) {
   const icon = Array.isArray(tl.icons)
     ? tl.icons.find((i) => typeof i?.src === 'string' && i.src.startsWith('data:image/'))
     : undefined;
-  const allowed = has && s.enabled && !tl.schemaDrifted;
+  const allowed = has && s.enabled;
   const badges = annotationBadges(tl.annotations);
 
   return el(
@@ -739,20 +772,12 @@ function toolCard(s, tl) {
         el('h2', { class: 'mono' }, tl.tool_id),
         tl.title ? el('span', { class: 'sub' }, tl.title) : null,
         badges.length ? actions(badges) : null,
-        tl.schemaDrifted
-          ? actions(
-              el('span', { class: 'pill warn', title: t('tools.schemaDriftedTip') }, t('tools.schemaDrifted')),
-              btn(
-                t('tools.reapprove'),
-                (e) => run(e, () => update(s, { reapproveTool: tl.name }), t('toast.reapproved')),
-                'mini primary',
-                'reapprove:' + tl.tool_id
-              )
-            )
+        tl.definitionChanged
+          ? asyncBtn(t('tools.changed'), () => showToolChanges(s, tl), 'mini change-link', 'changes:' + tl.tool_id)
           : null
       ),
       actions(
-        pill(allowed ? t('tools.allowed') : t('tools.blocked'), allowed ? 'ok' : tl.schemaDrifted ? 'warn' : ''),
+        pill(allowed ? t('tools.allowed') : t('tools.blocked'), allowed ? 'ok' : ''),
         btn(
           has ? t('tools.revoke') : t('tools.allow'),
           (e) =>
@@ -779,7 +804,7 @@ function toolCard(s, tl) {
 function toolRows(body) {
   const needle = q.trim().normalize('NFKC').toLowerCase();
   const connections = state.servers.filter((s) => !filter || s.id === filter);
-  const rows = connections
+  const matches = connections
     .flatMap((s) => s.tools.map((tl) => ({ s, tl })))
     .filter(
       ({ s, tl }) =>
@@ -790,6 +815,17 @@ function toolRows(body) {
             .toLowerCase()
             .includes(needle))
     );
+
+  const changed = matches.filter(({ tl }) => tl.definitionChanged);
+  if (!changed.length) changesOnly = false;
+  const rows = changesOnly ? changed : matches;
+  const changeFilter = changed.length ? el('button', {
+    type: 'button', class: 'mini change-link', 'aria-pressed': String(changesOnly), 'data-key': 'changed-only',
+    on: { click: () => {
+      changesOnly = !changesOnly;
+      preserveFocus(body, () => toolRows(body));
+    } }
+  }, changesOnly ? t('tools.showAll') : t('tools.changedCount', { count: changed.length })) : null;
 
   const missingApprovals = connections.filter((s) => s.enabled).reduce((count, s) => {
     const discovered = new Set(s.tools.map((tl) => tl.name));
@@ -838,7 +874,7 @@ function toolRows(body) {
 
   body.replaceChildren(
     panel(
-      t('tools.panel'),
+      [t('tools.panel'), changeFilter],
       headExtra,
       discoveryNote ? el('p', { class: 'inside sub', role: 'status' }, discoveryNote) : null,
       rows.length
@@ -1120,25 +1156,12 @@ function logsView() {
     t('logs.recordDetails')
   );
 
-  const driftCheck = el(
-    'label',
-    { class: 'check' },
-    el('input', {
-      type: 'checkbox',
-      'data-key': 'setting-strictSchemaDrift',
-      checked: currentSettings.strictSchemaDrift !== false,
-      on: { change: (e) => saveSetting(e, { strictSchemaDrift: e.target.checked }) }
-    }),
-    t('logs.strictDrift')
-  );
-
   const settingsBar = el(
     'div',
     { class: 'settings-bar' },
     el('label', { class: 'settings-field' }, t('logs.maxEntries'), limitSelect),
     detailsCheck,
-    el('label', { class: 'settings-field' }, t('logs.idleLabel'), idleSelect),
-    driftCheck
+    el('label', { class: 'settings-field' }, t('logs.idleLabel'), idleSelect)
   );
 
   const autoCheck = el(

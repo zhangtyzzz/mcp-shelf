@@ -127,8 +127,7 @@ export const defaults = {
 export const defaultSettings = {
   logLimit: 200,
   logDetails: false,
-  idleMinutes: 10,
-  strictSchemaDrift: true
+  idleMinutes: 10
 };
 
 export function normalizeSettings(v) {
@@ -143,9 +142,7 @@ export function normalizeSettings(v) {
     throw fail('idleMinutes must be an integer between 0 and 1440.');
   }
   const logDetails = v.logDetails === undefined ? defaultSettings.logDetails : Boolean(v.logDetails);
-  const strictSchemaDrift =
-    v.strictSchemaDrift === undefined ? defaultSettings.strictSchemaDrift : Boolean(v.strictSchemaDrift);
-  return { logLimit, logDetails, idleMinutes, strictSchemaDrift };
+  return { logLimit, logDetails, idleMinutes };
 }
 
 export function descriptions(v) {
@@ -655,6 +652,8 @@ export function openConfig(dir) {
       const privateHeaders = prepareHeaders(dir, v, previous, endpoint);
       return source({ ...v, privateEndpoint, privateHeaders, privateBearerToken: undefined, ...bearer });
     },
+    sealDefinition: (id, definition) => sealCredential(dir, 'tool:' + id, JSON.stringify(definition)),
+    openDefinition: (id, sealed) => JSON.parse(openCredential(dir, 'tool:' + id, sealed)),
     resolveEndpoint: (connection) => resolveEndpoint(dir, connection),
     resolveBearerToken: (connection) => resolveBearerToken(dir, connection),
     resolveHeaders: (connection) => resolveHeaders(dir, connection),
@@ -716,6 +715,7 @@ export function restoreBackup(backup, current) {
   }
   return {
     ...current,
+    toolSnapshots: {},
     skillApprovals: {},
     descriptions: descriptions(backup.descriptions),
     settings: normalizeSettings(backup.settings),
