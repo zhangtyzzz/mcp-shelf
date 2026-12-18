@@ -727,7 +727,7 @@ code {
 
 .tool-top > .actions {
   display: grid;
-  grid-template-columns: minmax(8em, max-content) minmax(5em, max-content);
+  grid-template-columns: 9em 5.75em;
 }
 
 .tool-top > .actions > .pill {
