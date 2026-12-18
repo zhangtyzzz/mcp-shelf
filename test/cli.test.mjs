@@ -120,6 +120,15 @@ test('CLI drives every workbench action against a local gateway', { timeout: 180
   assert.deepEqual((await run(['tool','list','--state','changed','--json'])).json(),[]);
   assert.deepEqual(app.config.get().servers[0].allowlist,saved.allowlist);
 
+  const current = app.config.get();
+  app.config.save({ ...current, servers:[{ ...current.servers[0],
+    approvedHashes:{echo:'000000000000',add:'111111111111'} }] });
+  assert.equal((await run(['tool','mark-read','--all','demo/add'])).code,2);
+  assert.equal((await run(['tool','mark-read'])).code,2);
+  const bulk = (await run(['tool','mark-read','--all','--server','demo','--json'])).json();
+  assert.deepEqual(bulk.read.sort(),['demo/add','demo/echo']);
+  assert.deepEqual((await run(['tool','mark-read','--all','--json'])).json().read,[]);
+
   // Playground call and description override
   const call = (await run(['tool', 'call', 'demo/add', '--args', '{"a":2,"b":3}', '--json'])).json();
   assert.deepEqual(call.structuredContent, { sum: 5 });

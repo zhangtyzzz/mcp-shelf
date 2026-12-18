@@ -2,6 +2,10 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.10.0-alpha.8] - 2026-12-18
+
+- Mark all matching tool changes as read in one action in Tool Catalog or with `tool mark-read --all`. Preserve grants and leave newer changes unread.
+
 ## [0.10.0-alpha.7] - 2026-12-18
 
 - Keep Gateway and Direct access for approved names across definition changes. This also restores previously blocked tools on upgrade. Check upstreams you trust and revoke individual tools as needed.

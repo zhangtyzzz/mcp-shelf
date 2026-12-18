@@ -515,6 +515,16 @@ try {
   // and central handling of an expired admin session.
   await p.setViewportSize({ width: 1360, height: 880 });
   let unread = true;
+  let echoUnread = true;
+  const batches = [];
+  await p.route('**/api/tool-changes/mark-read', async route => {
+    const { items } = route.request().postDataJSON();
+    batches.push(items);
+    const read = items.map(t => t.tool_id);
+    if (read.includes('demo/echo')) echoUnread = false;
+    if (read.includes('demo/changed')) unread = false;
+    await route.fulfill({ json: { read, skipped: [] } });
+  });
   await p.route('**/api/tool-changes', async route => {
     const body = route.request().postDataJSON();
     assert.equal(body.name, 'changed');
@@ -531,6 +541,7 @@ try {
     demo.allowlist = ['echo', 'changed'];
     demo.tools.push({ ...demo.tools[0], tool_id:'demo/changed', name:'changed', definitionChanged:unread });
     for (const tool of demo.tools) {
+      if (tool.name === 'echo') tool.definitionChanged = echoUnread;
       if (tool.name === 'add') {
         tool.title = 'LongTitle'.repeat(15);
         tool.description = 'Multi-step research and comparison across sources. '.repeat(10);
@@ -555,6 +566,8 @@ try {
     await cardOf('demo/changed').locator('[data-key="changes:demo/changed"]').waitFor();
     for (const width of [1360, 850, 390, 320]) {
       await p.setViewportSize({width, height:880});
+      assert.ok(await p.locator('#tool-results .panel-head').evaluate(h => h.scrollWidth <= h.clientWidth));
+      assert.ok(await p.locator('[data-key="mark-all-read"]').isVisible());
       const changeButton = cardOf('demo/changed').locator('.change-link');
       await changeButton.click();
       const changes = p.locator('dialog.tool-changes');
@@ -588,6 +601,15 @@ try {
       assert.ok(await p.locator('.tool').evaluateAll(rows => rows.every(r => r.scrollWidth <= r.clientWidth)));
     }
   }
+  const markAll = p.locator('[data-key="mark-all-read"]');
+  const searchTools = p.locator('[data-key="tools-search"]');
+  await searchTools.fill('demo/echo');
+  assert.equal(await markAll.innerText(), 'Mark 1 as read');
+  await markAll.click();
+  await markAll.waitFor({state:'hidden'});
+  assert.deepEqual(batches[0].map(t => t.tool_id), ['demo/echo']);
+  assert.match(batches[0][0].hash, /^[0-9a-f]{12}$/);
+  await searchTools.fill('');
   await p.locator('[data-key="changed-only"]').click();
   assert.equal(await p.locator('.tool').count(), 1);
   await cardOf('demo/changed').locator('.change-link').click();
@@ -595,6 +617,15 @@ try {
   await cardOf('demo/add').waitFor();
   assert.equal(await p.locator('#tool-results .change-link').count(), 0);
   assert.ok(await cardOf('demo/changed').locator('.pill.ok').isVisible());
+  unread = echoUnread = true;
+  await p.reload();
+  await p.locator('[data-key="changed-only"]').click();
+  assert.equal(await p.locator('.tool').count(), 2);
+  await markAll.click();
+  await markAll.waitFor({state:'hidden'});
+  assert.deepEqual(batches[1].map(t => t.tool_id).sort(), ['demo/changed','demo/echo']);
+  assert.equal(await p.locator('.tool .pill.ok').count(), 2);
+  assert.equal(await p.locator('.tool').count(), 3);
   await p.setViewportSize({width:1360, height:880});
   await p.getByRole('button', { name: /Activity/ }).click();
   assert.equal(await p.getByRole('combobox', { name: 'Max entries' }).inputValue(), '123');

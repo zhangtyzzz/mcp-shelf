@@ -827,6 +827,20 @@ function toolRows(body) {
     } }
   }, changesOnly ? t('tools.showAll') : t('tools.changedCount', { count: changed.length })) : null;
 
+  const scoped = Boolean(needle || filter || allowOnly);
+  const markAll = changed.length ? btn(
+    scoped ? t('tools.markMatching', { count: changed.length }) : t('tools.markAll'),
+    e => {
+      const items = changed.map(({ tl }) => ({ tool_id: tl.tool_id, hash: tl.schemaHash }));
+      pendingFocusKey = 'tools-filter';
+      run(e, () => request('tool-changes/mark-read', 'POST', { items }),
+        ({ read, skipped }) => t(skipped.length ? 'tools.someRead' : 'tools.allRead',
+          { count: read.length, skipped: skipped.length }));
+    },
+    'mini mark-all-read', 'mark-all-read'
+  ) : null;
+  if (markAll) markAll.title = t('tools.readScope', { count: changed.length });
+
   const missingApprovals = connections.filter((s) => s.enabled).reduce((count, s) => {
     const discovered = new Set(s.tools.map((tl) => tl.name));
     return count + s.allowlist.filter((name) => !discovered.has(name)).length;
@@ -874,7 +888,7 @@ function toolRows(body) {
 
   body.replaceChildren(
     panel(
-      [t('tools.panel'), changeFilter],
+      [t('tools.panel'), changeFilter ? el('span', { class: 'change-actions' }, changeFilter, markAll) : null],
       headExtra,
       discoveryNote ? el('p', { class: 'inside sub', role: 'status' }, discoveryNote) : null,
       rows.length

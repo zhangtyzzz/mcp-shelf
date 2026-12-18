@@ -1017,6 +1017,12 @@ export async function launch({
         return json(201, { ok: true });
       }
 
+      if (method === 'POST' && route === '/api/tool-changes/mark-read') {
+        // At most 40 connections × 500 tools, with up to 177 bytes per ID.
+        const body = await readBody(req, 5 * 1024 * 1024);
+        return json(200, cat.markRead(body?.items));
+      }
+
       if (method === 'POST' && route === '/api/tool-changes') {
         const { server, name, readHash } = (await readBody(req)) || {};
         const connection = cfg.get().servers.find(s => s.id === server);

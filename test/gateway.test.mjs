@@ -1445,6 +1445,39 @@ test('v0.7.0: access profiles, definition notices, MCP 2025-11-25 async tasks, i
  assert.equal((await f.get()).servers.find(s => s.id === 'oauth-srv').oauthStatus, 'required');
 });
 
+test('batch reads advance only the displayed versions in a single save across connections', async t => {
+ const f = await fixture(t);
+ for (const id of ['first','second']) {
+  const approvedHashes = {echo:'000000000000',add:'111111111111'};
+  await f.api('servers','POST',{...demoSource(['echo','add']),id,approvedHashes},201);
+  await f.api('servers/'+id+'/refresh','POST');
+ }
+ const state = await f.get();
+ const notices = state.servers.flatMap(s => s.tools.filter(t => t.definitionChanged)
+  .map(t => ({tool_id:t.tool_id,hash:t.schemaHash})));
+ assert.equal(notices.length,4);
+ const batch = (items,status=200) => f.api('tool-changes/mark-read','POST',{items},status);
+ const [a,b,c,d] = notices;
+ let writes = 0;
+ const save = f.app.config.save;
+ f.app.config.save = next => {writes++; save(next);};
+ await batch([],400);
+ await batch([a,a],400);
+ await batch([a,{...b,hash:null}],400);
+ assert.equal(writes,0);
+ const items = [a,{...b,hash:'000000000000'},c];
+ assert.deepEqual(await batch(items),{read:[a.tool_id,c.tool_id],skipped:[b.tool_id]});
+ assert.equal(writes,1);
+ assert.deepEqual((await batch(items)).read,[]);
+ assert.equal(writes,1);
+ await f.restart();
+ for (const id of ['first','second']) await f.api('servers/'+id+'/refresh','POST');
+ const after = await f.get();
+ assert.deepEqual(after.servers.flatMap(s => s.tools.filter(t=>t.definitionChanged).map(t=>t.tool_id)),[b.tool_id,d.tool_id]);
+ assert.deepEqual(after.servers.map(s=>s.allowlist),state.servers.map(s=>s.allowlist));
+ assert.deepEqual((await batch([b,d])).read,[b.tool_id,d.tool_id]);
+});
+
 test('direct profile preserves delegated names, validates arguments, scopes tasks and fails closed', async t => {
  const f = await fixture(t);
  let calls = 0, revision = 1;

@@ -1,5 +1,5 @@
 import { currentProfile, profileAllows, profileAllowsTool, skillDecision, toolDecision } from './access.mjs';
-import { changed, definitionChanges, trackDefinitions } from './tool_changes.mjs';
+import { changed, definitionChanges, markChangesRead, trackDefinitions } from './tool_changes.mjs';
 import { createHash } from 'node:crypto';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -303,6 +303,10 @@ export class Catalog {
     });
     const skills = profile.skillIds.map(id => ({ id, decision: skillDecision(config, profile, id) }));
     return { id: profile.id, mode: profile.toolMode, connections, skills };
+  }
+
+  markRead(items) {
+    return markChangesRead(this.cfg, this.states, items);
   }
 
   changes(server, name, readHash) {
