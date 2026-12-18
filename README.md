@@ -69,6 +69,8 @@ Open the [local workbench](http://127.0.0.1:8787) and set up your first connecti
 2. Click **Fetch Tools** to test the connection. Review and approve the tools you want to expose in **Tool Catalog**.
 3. Open **Connect Agents**, copy the **Streamable HTTP** URL into your client, and sign in with OAuth 2.1 or set a Bearer token. Access profiles have their own URLs and credentials.
 
+See [integration examples](docs/integrations/README.md) for step-by-step setup and verification.
+
 An upstream URL can include public query options such as `?bouquet=ptc`. Configure credentials separately under **Authentication**. Changing the query string resets tool approvals for that connection.
 
 Choose **Bearer token** under **Authentication** to paste an upstream token for encrypted storage or enter a reference such as `${MY_MCP_TOKEN}` to use an environment variable from the Shelf server process.
