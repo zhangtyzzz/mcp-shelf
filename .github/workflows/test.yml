@@ -18,7 +18,8 @@ jobs:
             node: '22'
           - os: ubuntu-latest
             node: '24'
-          - os: macos-latest
+          # Use the Intel pool while hosted macOS arm64 jobs time out waiting for capacity.
+          - os: macos-26-intel
             node: '24'
     runs-on: ${{ matrix.os }}
     steps:

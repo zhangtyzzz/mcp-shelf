@@ -1056,7 +1056,7 @@ test('context budgets (serverReminder & search schema cap), configurable log ret
  await f.api('servers', 'POST', demoSource(['echo']), 201);
  await f.api('settings', 'PUT', { logLimit: 2, logDetails: true, idleMinutes: 5 });
  const stAfter = await f.get();
- assert.deepEqual(stAfter.settings, { logLimit: 2, logDetails: true, idleMinutes: 5, strictSchemaDrift: true });
+ assert.deepEqual(stAfter.settings, { logLimit: 2, logDetails: true, idleMinutes: 5 });
 
  await call(c, 'call_tool', {
   tool_id: 'demo/echo',
@@ -1141,7 +1141,7 @@ test('context budgets (serverReminder & search schema cap), configurable log ret
  assert.match(budgeted.schema_budget_note || '', /16 KB/);
 });
 
-test('v0.7.0: access profiles, schema drift lock, MCP 2025-11-25 async tasks, icons metadata, templates, and OAuth 2.1 flow', async t => {
+test('v0.7.0: access profiles, definition notices, MCP 2025-11-25 async tasks, icons metadata, templates, and OAuth 2.1 flow', async t => {
  const f = await fixture(t);
 
  // 1. Built-in templates include free Exa Search
@@ -1253,32 +1253,54 @@ test('v0.7.0: access profiles, schema drift lock, MCP 2025-11-25 async tasks, ic
  const cancelled = await cB.request({ method: 'tasks/cancel', params: { taskId: slowTask.task.taskId } }, CancelTaskResultSchema);
  assert.equal(cancelled.status, 'cancelled');
 
- // 5. Schema drift detection blocks tool until explicitly re-approved
+ // 5. A changed definition is informational in both modes, even during a session.
+ const direct = await f.api('profiles', 'POST', { id: 'native', servers: ['dyn'], toolMode:'direct' }, 201);
+ const native = new Client({name:'native-client', version:'1'});
+ t.after(() => native.close());
+ await native.connect(httpClient(f.app.url + '/mcp/native', { Authorization: 'Bearer ' + direct.token }));
+ assert.equal((await native.listTools()).tools[0].name, 'ping');
+ const ref = { server:'dyn', name:'ping' };
+ const changes = (extra = {}, status = 200) => f.api('tool-changes', 'POST', { ...ref, ...extra }, status);
+ const args = {msg:'hi', extra:true};
  schemaVersion = 2;
  await f.api('servers/dyn/refresh', 'POST');
- const driftedState = await f.get();
- const driftedTool = driftedState.servers.find(s => s.id === 'dyn').tools[0];
- assert.equal(driftedTool.schemaDrifted, true);
- const driftBlocked = await call(cB, 'call_tool', { tool_id: 'dyn/ping', arguments: { msg: 'hi', extra: true } });
- assert.equal(driftBlocked.isError, true);
- assert.match(driftBlocked.content[0].text, /definition .*changed since approval/i);
+ const dyn = (await f.get()).servers.find(s => s.id === 'dyn');
+ assert.equal(dyn.tools[0].definitionChanged, true);
+ assert.deepEqual(dyn.gatewayPreview.map(t => t.name), ['ping']);
+ assert.deepEqual(dyn.directPreview.map(t => t.name), ['ping']);
+ const diff = await changes();
+ assert.equal(diff.incomplete, false);
+ assert.ok(diff.fields.some(f => f.path.join('.') === 'inputSchema.properties.extra' && f.after.type === 'boolean'));
+ assert.ok(diff.fields.some(f => f.path.join('.') === 'inputSchema.properties.delayMs' && !('after' in f)));
+ assert.deepEqual((await native.listTools()).tools[0].inputSchema.required, ['msg','extra']);
+ assert.equal((await call(native,'ping',{ msg:'missing' })).isError, true);
+ assert.deepEqual(await data(native, 'ping', args), {pong:'hi'});
+ const lookup = await data(cB, 'search_tool', {tool_id:'dyn/ping'});
+ assert.equal(lookup.total, 1);
+ assert.ok(!('definitionChanged' in lookup.matches[0]));
+ assert.deepEqual(await data(cB, 'call_tool', {tool_id:'dyn/ping', arguments:args}), {pong:'hi'});
+ await changes({readHash:diff.hash});
+ await changes({},409);
 
- // Re-approve updates locked hash and restores access
- await f.api('servers/dyn', 'PUT', { ...dynClean, allowlist: ['ping'], reapproveTool: 'ping' });
- const afterReapprove = await data(cB, 'call_tool', { tool_id: 'dyn/ping', arguments: { msg: 'hi', extra: true } });
- assert.deepEqual(afterReapprove, { pong: 'hi' });
-
- // A changed description (same inputSchema) is drift too: it is model-facing text.
+ // Description edits preserve access. Stale reads cannot dismiss a later edit.
  schemaVersion = 3;
  await f.api('servers/dyn/refresh', 'POST');
- assert.equal((await f.get()).servers.find(s => s.id === 'dyn').tools[0].schemaDrifted, true);
- assert.equal((await call(cB, 'call_tool', { tool_id: 'dyn/ping', arguments: { msg: 'hi', extra: true } })).isError, true);
+ await changes({readHash:diff.hash},409);
+ const textDiff = await changes();
+ assert.deepEqual(textDiff.fields.map(f => f.path), [['description']]);
+ assert.equal(textDiff.fields[0].before, 'Ping with optional delay');
+ assert.match(textDiff.fields[0].after, /Also send/);
+ assert.deepEqual(await data(native, 'ping', args), {pong:'hi'});
+ assert.deepEqual(await data(cB, 'call_tool', {tool_id:'dyn/ping', arguments:args}), {pong:'hi'});
+ assert.equal(fs.readFileSync(f.app.config.file,'utf8').includes('Ping with optional delay'),false);
+ assert.equal(JSON.stringify(await f.get()).includes('toolSnapshots'), false);
+ await f.api('profiles/native','DELETE');
 
  // Reordered JSON keys with the approved content are not drift.
  schemaVersion = 4;
  await f.api('servers/dyn/refresh', 'POST');
  const reorderedTool = (await f.get()).servers.find(s => s.id === 'dyn').tools[0];
- assert.equal(reorderedTool.schemaDrifted, false);
+ assert.equal(reorderedTool.definitionChanged, false);
  assert.deepEqual(await data(cB, 'call_tool', { tool_id: 'dyn/ping', arguments: { msg: 'hi', extra: true } }), { pong: 'hi' });
 
  // Pre-0.8.17 locks (serialized inputSchema only) upgrade in place while the schema still matches.
@@ -1288,7 +1310,7 @@ test('v0.7.0: access profiles, schema drift lock, MCP 2025-11-25 async tasks, ic
  f.app.config.save({ ...cfgNow, servers: cfgNow.servers.map(s => s.id === 'dyn' ? { ...s, approvedHashes: { ping: legacyLock } } : s) });
  await f.api('servers/dyn/refresh', 'POST');
  assert.equal(f.app.config.get().servers.find(s => s.id === 'dyn').approvedHashes.ping, reorderedTool.schemaHash);
- assert.equal((await f.get()).servers.find(s => s.id === 'dyn').tools[0].schemaDrifted, false);
+ assert.equal((await f.get()).servers.find(s => s.id === 'dyn').tools[0].definitionChanged, false);
 
  // 6. End-to-end OAuth 2.1 + PKCE flow against a local mock OAuth + MCP server
  let issuedToken = 'oauth-access-token-12345';
@@ -1465,12 +1487,25 @@ test('direct profile preserves delegated names, validates arguments, scopes task
  assert.equal((await result()).content[0].text,'call_tool:task');
  revision++;
  await f.api('servers/native/refresh','POST');
- assert.deepEqual((await c.listTools()).tools,[]);
+ assert.deepEqual((await c.listTools()).tools.map(t=>t.description),['Revision 2','Revision 2']);
+ assert.equal((await call(c,'call_tool',{key:'x'})).content[0].text,'call_tool:x');
+ assert.equal((await result()).content[0].text,'call_tool:task');
+ const change = {server:'native', name:'call_tool'};
+ const before = await f.api('tool-changes','POST',change);
+ assert.equal(before.fields[0].before,'Revision 1');
+ assert.equal(before.fields[0].after,'Revision 2');
+ assert.equal(JSON.stringify(await f.api('backup','GET')).includes('toolSnapshots'),false);
+ const saved = openConfig(f.app.config.dir);
+ assert.equal(saved.openDefinition('native/call_tool', saved.get().toolSnapshots['native/call_tool']).value.description, 'Revision 1');
+ await f.api('servers/native','PUT',{ ...source, allowlist:['search_tool'] });
+ assert.deepEqual((await c.listTools()).tools.map(t=>t.name),['search_tool']);
  assert.equal((await call(c,'call_tool',{key:'x'})).isError,true);
  await assert.rejects(result(), /Unknown task/);
+ await f.api('tool-changes','POST',{...change,readHash:before.hash},409);
+ assert.ok(!f.app.config.get().toolSnapshots['native/call_tool']);
  await f.api('profiles/one','PUT',{toolMode:'gateway'});
  assert.equal((await c.listTools()).tools.length,3);
- assert.equal(calls,3);
+ assert.equal(calls,4);
 });
 
 test('tool grants restrict discovery, exact lookup, calls, task results, backup and both presentation modes', async t => {

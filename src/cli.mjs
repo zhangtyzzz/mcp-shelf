@@ -135,7 +135,8 @@ function toolsOf(s) {
     server_id: s.id,
     name: t.name,
     ...(t.title ? { title: t.title } : {}),
-    state: !s.allowlist.includes(t.name) ? 'pending' : t.schemaDrifted ? 'drifted' : 'approved',
+    state: s.allowlist.includes(t.name) ? 'approved' : 'pending',
+    definitionChanged: !!t.definitionChanged,
     readOnly: t.annotations?.readOnlyHint === true,
     description: t.description || ''
   }));
@@ -170,7 +171,7 @@ function serverSummary(s) {
     ...(s.privateUrl ? { privateUrl: true } : {}),
     oauthStatus: s.oauthStatus || null,
     missingEnvKeys: s.missingEnvKeys || [],
-    tools: { discovered: (s.tools || []).length, approved: count('approved'), pending: count('pending'), drifted: count('drifted') }
+    tools: { discovered: (s.tools || []).length, approved: count('approved'), pending: count('pending'), changed: tools.filter(t => t.definitionChanged).length }
   };
 }
 
@@ -179,7 +180,7 @@ function serverNotes(sum) {
   if (sum.authMode === 'oauth' && sum.oauthStatus !== 'connected') notes.push('oauth sign-in required');
   if (sum.missingEnvKeys.length) notes.push('missing env: ' + sum.missingEnvKeys.join(','));
   if (Object.values(sum.headerFields ?? {}).includes(false)) notes.push('custom header value required');
-  if (sum.tools.drifted) notes.push(`${sum.tools.drifted} drifted`);
+  if (sum.tools.changed) notes.push(`${sum.tools.changed} changed`);
   if (sum.error) notes.push(truncate(sum.error, 60));
   return notes.join('; ');
 }
@@ -469,7 +470,7 @@ function connectionNext(sum) {
   if (sum.authMode === 'oauth' && sum.oauthStatus !== 'connected') steps.push(`${BIN} server oauth ${sum.id} --open --wait`);
   if (sum.missingEnvKeys.length) steps.push(`Export ${sum.missingEnvKeys.join(', ')} in the Shelf server environment, then ${BIN} server refresh ${sum.id}`);
   if (sum.tools.pending) steps.push(`${BIN} tool list --server ${sum.id} --state pending`, `${BIN} tool approve --server ${sum.id} --all   (or --read-only, or name tool IDs)`);
-  if (sum.tools.drifted) steps.push(`${BIN} tool list --server ${sum.id} --state drifted   then ${BIN} tool reapprove <tool_id>`);
+  if (sum.tools.changed) steps.push(`${BIN} tool list --server ${sum.id} --state changed   then ${BIN} tool get <tool_id>`);
   if (sum.error && !steps.length) steps.push(`${BIN} server refresh ${sum.id}`);
   return steps;
 }
@@ -485,7 +486,7 @@ function describeServer(sum, tools) {
     sum.toolTimeoutSeconds ? `  timeout:   ${sum.toolTimeoutSeconds}s` : null,
     sum.missingEnvKeys.length ? `  missing env: ${sum.missingEnvKeys.join(', ')}` : null,
     sum.error ? `  error: ${sum.error}` : null,
-    `  tools: ${sum.tools.discovered} discovered · ${sum.tools.approved} approved · ${sum.tools.pending} pending · ${sum.tools.drifted} drifted`,
+    `  tools: ${sum.tools.discovered} discovered · ${sum.tools.approved} approved · ${sum.tools.pending} pending · ${sum.tools.changed} changed`,
     tools?.length ? ['', toolTable(tools)] : null,
     nextBlock(connectionNext(sum))
   );
@@ -494,7 +495,7 @@ function describeServer(sum, tools) {
 const toolTable = (rows) =>
   table(rows, [
     ['TOOL_ID', (t) => t.tool_id],
-    ['STATE', (t) => t.state + (t.offline ? '*' : '')],
+    ['STATE', (t) => t.state + (t.offline ? '*' : t.definitionChanged ? ' (changed)' : '')],
     ['RO', (t) => (t.readOnly ? 'ro' : '')],
     ['DESCRIPTION', (t) => truncate(t.description, 70)]
   ]);
@@ -522,7 +523,7 @@ async function selectTools(ctx, { needAll }) {
   for (const [sid, names] of groups) {
     let s = await findServer(client, sid);
     if (needAll && !(s.tools || []).length && s.enabled) {
-      // Approving needs a discovered definition to lock; fetch it once.
+      // Discover the current definition to start tracking changes.
       const refreshError = await refreshQuietly(client, sid);
       s = await findServer(client, sid, { fresh: true });
       if (refreshError) s = { ...s, error: s.error || refreshError };
@@ -830,7 +831,7 @@ export const COMMANDS = [
           tools: {
             approved: sums.reduce((n, s) => n + s.tools.approved, 0),
             pending: sums.reduce((n, s) => n + s.tools.pending, 0),
-            drifted: sums.reduce((n, s) => n + s.tools.drifted, 0)
+            changed: sums.reduce((n, s) => n + s.tools.changed, 0)
           },
           profiles: (st.profiles || []).length
         });
@@ -847,7 +848,7 @@ export const COMMANDS = [
             : [
                 `MCP endpoint: ${data.endpoint}`,
                 `Connections: ${data.connections.total} (${data.connections.enabled} enabled, ${data.connections.ready} ready, ${data.connections.failing} failing)`,
-                `Tools: ${data.tools.approved} approved, ${data.tools.pending} pending, ${data.tools.drifted} drifted`,
+                `Tools: ${data.tools.approved} approved, ${data.tools.pending} pending, ${data.tools.changed} changed`,
                 `Access profiles: ${data.profiles}`
               ]
         )
@@ -897,7 +898,7 @@ export const COMMANDS = [
         const oauthPending = sum.authMode === 'oauth' && sum.oauthStatus !== 'connected';
         if (s.status === 'error' && !oauthPending) add('error', c, `Upstream error: ${s.error || 'unknown'}`, `${BIN} server refresh ${s.id}`);
         else if (s.status === 'stale') add('warn', c, `Serving a cached catalog: ${s.error || 'refresh failed'}`, `${BIN} server refresh ${s.id}`);
-        if (sum.tools.drifted) add('warn', c, `${sum.tools.drifted} approved tool(s) changed definition and are blocked`, `${BIN} tool list --server ${s.id} --state drifted`);
+        if (sum.tools.changed) add('warn', c, `${sum.tools.changed} approved tool(s) have new definitions and retain access`, `${BIN} tool list --server ${s.id} --state changed`);
         if (sum.tools.pending) add('info', c, `${sum.tools.pending} discovered tool(s) awaiting approval`, `${BIN} tool list --server ${s.id} --state pending`);
         if (!s.allowlist.length && s.status === 'ready') add('warn', c, 'Connected but no tools approved; agents see nothing from it', `${BIN} tool approve --server ${s.id} --read-only`);
         if (!checks.some((x) => x.check === c && x.level !== 'info')) add('ok', c, `${s.status}, ${sum.tools.approved} tool(s) approved`);
@@ -1357,25 +1358,25 @@ export const COMMANDS = [
   {
     name: 'tool list',
     group: 'tools',
-    summary: 'List upstream tools with their approval state (approved, pending, drifted).',
+    summary: 'List approvals. The changed filter is a subset of approved tools.',
     details: 'State "approved*" means approved but not currently discovered (upstream offline or disabled).',
     options: {
       server: { type: 'string', value: 'ID', desc: 'Only this connection.' },
-      state: { type: 'string', value: 'STATE', desc: 'approved | pending | drifted | all (default all).' },
+      state: { type: 'string', value: 'STATE', desc: 'approved | pending | changed | all (default all).' },
       query: { type: 'string', short: 'q', value: 'TEXT', desc: 'Case-insensitive filter on tool ID and description.' }
     },
     examples: [`${BIN} tool list --state pending`, `${BIN} tool list --server github -q issue`],
     async run(ctx) {
       const v = ctx.values;
       const state = v.state || 'all';
-      if (!['approved', 'pending', 'drifted', 'all'].includes(state)) throw usageError('--state must be approved, pending, drifted or all.');
+      if (!['approved', 'pending', 'changed', 'all'].includes(state)) throw usageError('--state must be approved, pending, changed or all.');
       const st = await ctx.client().state();
       if (v.server) await findServer(ctx.client(), v.server);
       const q = (v.query || '').toLowerCase();
       const rows = st.servers
         .filter((s) => !v.server || s.id === v.server)
         .flatMap(toolsOf)
-        .filter((t) => state === 'all' || t.state === state)
+        .filter((t) => state === 'all' || t.state === state || (state === 'changed' && t.definitionChanged))
         .filter((t) => !q || t.tool_id.toLowerCase().includes(q) || t.description.toLowerCase().includes(q));
       return { data: rows, text: rows.length ? toolTable(rows) : 'No matching tools.' };
     }
@@ -1383,7 +1384,7 @@ export const COMMANDS = [
   {
     name: 'tool get',
     group: 'tools',
-    summary: 'Show one tool: description, annotations, input/output schema and approval lock.',
+    summary: 'Show one tool: description, annotations, input/output schema and pending definition changes.',
     args: [{ name: 'tool_id', required: true }],
     examples: [`${BIN} tool get exa/web_search_exa`],
     async run(ctx) {
@@ -1392,13 +1393,16 @@ export const COMMANDS = [
       const t = (s.tools || []).find((x) => x.name === name);
       if (!t) throw new CliError(`Tool ${ctx.positionals[0]} is not in the discovered catalog.`, { status: 404, hint: `Run \`${BIN} server refresh ${sid}\`.` });
       const row = toolsOf(s).find((x) => x.name === name);
-      const data = { ...t, state: row.state, lockedHash: s.approvedHashes?.[name] || null, override: s.overrides?.[name] || null };
+      const changes = t.definitionChanged
+        ? await ctx.client().api('POST', 'tool-changes', { server: sid, name }) : undefined;
+      const data = { ...t, changes, state: row.state, baselineHash: s.approvedHashes?.[name] || null, override: s.overrides?.[name] || null };
       return {
         data,
         text: lines(
           `${t.tool_id}${t.title ? ` — ${t.title}` : ''}   [${row.state}${row.readOnly ? ', read-only' : ''}]`,
           '',
           t.description,
+          changes ? ['Definition changes (access retained)', JSON.stringify(changes, null, 2)] : null,
           '',
           'inputSchema:',
           JSON.stringify(t.inputSchema ?? {}, null, 2),
@@ -1411,7 +1415,7 @@ export const COMMANDS = [
   {
     name: 'tool approve',
     group: 'tools',
-    summary: 'Approve tools so agents can find and call them; locks each full tool definition.',
+    summary: 'Approve tools by name. Later definition changes keep their permissions.',
     usage: '(<tool_id>... | --server ID (--all | --read-only)) [options]',
     args: [{ name: 'tool_id', variadic: true }],
     options: {
@@ -1447,14 +1451,14 @@ export const COMMANDS = [
           approved.push(...fresh.map((n) => `${s.id}/${n}`));
         }
       }
-      const drifted = groups.flatMap(({ s }) => toolsOf(s).filter((t) => t.state === 'drifted').map((t) => t.tool_id)).filter((id) => unchanged.includes(id));
+      const changed = groups.flatMap(({ s }) => toolsOf(s).filter((t) => t.definitionChanged).map((t) => t.tool_id)).filter((id) => unchanged.includes(id));
       return {
-        data: { approved, alreadyApproved: unchanged, drifted, ...(drifted.length ? { next: drifted.map((id) => `${BIN} tool reapprove ${id}`) } : {}) },
+        data: { approved, alreadyApproved: unchanged, changed, ...(changed.length ? { next: changed.map((id) => `${BIN} tool get ${id}`) } : {}) },
         text: lines(
           approved.length ? `Approved ${approved.length} tool(s):` : 'No new tools approved.',
           approved.map((x) => '  + ' + x),
           unchanged.length ? `Already approved: ${unchanged.join(', ')}` : null,
-          drifted.length ? [`Changed since approval (blocked): ${drifted.join(', ')}`, ...nextBlock(drifted.map((id) => `${BIN} tool reapprove ${id}`))] : null
+          changed.length ? [`Changed (access retained): ${changed.join(', ')}`, ...nextBlock(changed.map((id) => `${BIN} tool get ${id}`))] : null
         )
       };
     }
@@ -1484,11 +1488,11 @@ export const COMMANDS = [
     }
   },
   {
-    name: 'tool reapprove',
+    name: 'tool mark-read',
     group: 'tools',
-    summary: 'Accept the changed definition of a drifted tool and lock the new version.',
+    summary: 'Mark definition changes as read for all administrators. Permissions stay unchanged.',
     args: [{ name: 'tool_id', required: true, variadic: true }],
-    examples: [`${BIN} tool reapprove github/create_issue`],
+    examples: [`${BIN} tool mark-read github/create_issue`],
     async run(ctx) {
       const client = ctx.client();
       const done = [];
@@ -1496,10 +1500,12 @@ export const COMMANDS = [
         const [sid, name] = splitToolId(id);
         const s = await findServer(client, sid, { fresh: true });
         if (!s.allowlist.includes(name)) throw new CliError(`${id} is not approved; use \`${BIN} tool approve ${id}\`.`);
-        await updateServer(client, s, { reapproveTool: name });
+        const tool = s.tools.find(t => t.name === name);
+        if (!tool?.definitionChanged) continue;
+        await client.api('POST', 'tool-changes', { server: sid, name, readHash: tool.schemaHash });
         done.push(id);
       }
-      return { data: { reapproved: done }, text: `Re-approved ${done.join(', ')}.` };
+      return { data: { read: done }, text: done.length ? `Marked as read: ${done.join(', ')}.` : 'No changes.' };
     }
   },
   {
@@ -2003,7 +2009,6 @@ export const COMMANDS = [
       'log-limit': { type: 'string', value: 'N', desc: 'Activity log entries kept in memory (0-2000, 0 disables).' },
       'log-details': { type: 'string', value: 'on|off', desc: 'Record redacted argument/result previews.' },
       'idle-minutes': { type: 'string', value: 'N', desc: 'Stop idle stdio upstreams after N minutes (0 never, max 1440).' },
-      'strict-drift': { type: 'string', value: 'on|off', desc: 'Block approved tools whose definition changed until re-approved.' }
     },
     examples: [`${BIN} settings set --idle-minutes 30 --log-details on`],
     async run(ctx) {
@@ -2012,7 +2017,6 @@ export const COMMANDS = [
       if (v['log-limit'] !== undefined) patch.logLimit = parseIntArg(v['log-limit'], '--log-limit', 0, 2000);
       if (v['log-details'] !== undefined) patch.logDetails = parseBool(v['log-details'], '--log-details');
       if (v['idle-minutes'] !== undefined) patch.idleMinutes = parseIntArg(v['idle-minutes'], '--idle-minutes', 0, 1440);
-      if (v['strict-drift'] !== undefined) patch.strictSchemaDrift = parseBool(v['strict-drift'], '--strict-drift');
       if (!Object.keys(patch).length) throw usageError('Nothing to change.', `See \`${BIN} help settings set\`.`);
       const r = await ctx.client().api('PUT', 'settings', patch);
       return { data: r.settings, text: settingsText(r.settings) };
@@ -2223,8 +2227,7 @@ const settingsText = (s) =>
   lines(
     `log-limit     ${s.logLimit}`,
     `log-details   ${s.logDetails ? 'on' : 'off'}`,
-    `idle-minutes  ${s.idleMinutes}`,
-    `strict-drift  ${s.strictSchemaDrift ? 'on' : 'off'}`
+    `idle-minutes  ${s.idleMinutes}`
   );
 
 const logText = (entries) =>
@@ -2424,7 +2427,7 @@ export function renderMarkdown() {
     '',
     `> Generated by \`${BIN} help --markdown\` (v${APP_VERSION}). Do not edit by hand.`,
     '',
-    'Admin commands call the same REST API as the web workbench, so approval locks, cache invalidation and `tools/list_changed` notifications behave exactly as in the UI.',
+    'Admin commands call the same REST API as the web workbench, so approval rules, cache invalidation and `tools/list_changed` notifications behave exactly as in the UI.',
     '',
     '## Conventions',
     '',

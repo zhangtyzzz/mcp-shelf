@@ -132,7 +132,7 @@ mcp.example.com {
 
 ## 面向 AI Agent 的 CLI
 
-MCP Shelf 自带完整 CLI：人在工作台能做的事，Agent 都可以在终端完成。管理命令调用的是与工作台相同的 REST API，工具定义锁定、漂移保护和 `tools/list_changed` 通知的行为完全一致。
+MCP Shelf 自带完整 CLI：人在工作台能做的事，Agent 都可以在终端完成。管理命令调用的是与工作台相同的 REST API，工具授权、定义变更提示和 `tools/list_changed` 通知的行为完全一致。
 
 ```sh
 npm link                      # 在仓库目录执行一次，把 `mcp-shelf` 加入 PATH
@@ -208,7 +208,7 @@ docker exec mcp-shelf node src/main.mjs doctor    # 也可以在容器内运行 
 | 运行与部署 | `start`、`stop`、`serve`、`status`、`doctor`、`deploy docker` |
 | 远程登录 | `login`、`logout` |
 | 连接 | `server list`、`server get`、`server add`、`server update`、`server enable`、`server disable`、`server remove`、`server refresh`、`server oauth`、`server oauth-reset`、`templates` |
-| 工具 | `tool list`、`tool get`、`tool approve`、`tool revoke`、`tool reapprove`、`tool describe`、`tool call` |
+| 工具 | `tool list`、`tool get`、`tool approve`、`tool revoke`、`tool mark-read`、`tool describe`、`tool call` |
 | 权限视角 | `profile list`、`profile access`、`profile add`、`profile update`、`profile remove`、`profile token`、`profile rotate` |
 | 接入 Agent | `connect`、`stdio`、`token show`、`token rotate` |
 | 备份 | `export`、`import`、`restore` |
@@ -246,7 +246,7 @@ docker exec mcp-shelf node src/main.mjs doctor    # 也可以在容器内运行 
 - **上游凭据**通过 `envKeys` 和 `bearerEnv` 引用环境变量名。受保护的端点 URL 和直接粘贴的 Bearer Token 加密保存，OAuth 令牌与配置备份分开存储。
 - **四重本机管理台防护**：仅监听 `127.0.0.1`，严格校验 `Host`、`Origin`、`Sec-Fetch-Site` 与 `X-Shelf-CSRF`。请勿将管理台暴露至公网或共享网络。
 - **最小权限原则**下，新发现的工具默认禁止。更改上游命令、URL 或凭据设置会自动重置旧授权。`stdio` 进程继承当前系统用户权限，**请仅添加可信服务**。
-- **定义锁定**：授权工具时会锁定其完整定义的指纹，包括输入/输出 Schema、标题、描述和注解。开启严格漂移保护后，任何变化都会阻止调用，直到重新授权。
+- **定义变更**。同一连接下，同名工具保留授权，即使上游改变行为也会继续可用。在**工具目录 → 查看变更**中对比新旧定义。如果不再信任该工具，请撤销授权。新增或改名的工具需要单独授权。
 - **静态加密范围**：加密保护的是 `config.json` 和下载的备份。加密密钥、上游 OAuth 令牌和会话状态位于数据目录的 `oauth/` 文件夹（权限 `0600`），能以 Shelf 用户身份读取该目录的人即可使用这些凭据。
 - **调用约束**：输入请求上限 1 MiB，上游回包上限 512 KB，发现超时 12s，调用超时 30s，不自动重试写操作。
 

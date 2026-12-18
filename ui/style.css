@@ -641,7 +641,7 @@ code {
   margin-bottom: 14px;
 }
 
-.filters input:first-child {
+.filters > input[type="search"] {
   flex: 1;
   padding-left: 34px;
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 16 16' fill='none'%3E%3Ccircle cx='7.25' cy='7.25' r='4.75' stroke='%236e6a63' stroke-width='1.5'/%3E%3Cpath d='M10.8 10.8L13.75 13.75' stroke='%236e6a63' stroke-width='1.5' stroke-linecap='round'/%3E%3C/svg%3E");
@@ -701,6 +701,48 @@ code {
   background-repeat: no-repeat;
   background-position: center;
   box-shadow: 0 1px 3px rgba(46, 80, 115, 0.28);
+}
+
+#tool-results .panel-head h2 {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.change-link {
+  background: var(--accent-soft);
+  border-color: transparent;
+  color: var(--accent);
+  padding: 3px 10px;
+  box-shadow: none;
+}
+.change-link::before {
+  content: '';
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  margin: 0 6px 1px 0;
+  background: currentColor;
+}
+.change-link[aria-pressed="true"]::before { display: none; }
+.tool-changes[open] {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  max-height: 85dvh;
+  width: min(790px, calc(100% - 28px));
+  overflow-wrap: anywhere;
+}
+.tool-changes footer { gap: 8px; }
+.changes-body { overflow: auto; padding: 16px 20px; }
+.changes-body .hint { margin: 0 0 8px; }
+.changes-body section { border-top: 1px solid var(--glass-border); padding: 14px 0 6px; }
+.changes-body code { margin-left: 8px; white-space: normal; }
+.change-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin-top: 8px; }
+.changes-body pre { background: rgba(42, 36, 28, 0.04); padding: 8px 10px; border-radius: 8px; margin: 4px 0; white-space: pre-wrap; overflow-wrap: anywhere; max-height: none; }
+.change-pair div:last-child pre { background: var(--accent-soft); }
+@media (max-width: 610px) {
+  .change-pair { grid-template-columns: minmax(0, 1fr); }
 }
 
 /* Tool cards */
@@ -1441,7 +1483,7 @@ dialog header small {
   #tool-results .panel-head .sub {
     margin-right: auto;
   }
-  .filters input {
+  .filters > input[type="search"] {
     flex-basis: 50%;
   }
   .filters select {

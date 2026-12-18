@@ -1,4 +1,5 @@
-import { currentProfile, drifted, profileAllows, profileAllowsTool, skillDecision, toolDecision } from './access.mjs';
+import { currentProfile, profileAllows, profileAllowsTool, skillDecision, toolDecision } from './access.mjs';
+import { changed, definitionChanges, trackDefinitions } from './tool_changes.mjs';
 import { createHash } from 'node:crypto';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -255,18 +256,13 @@ const shortHash = (str) => createHash('sha256').update(str).digest('hex').slice(
  * Fingerprint everything an agent relies on: arguments, results, model-facing text and hints.
  * Keys are sorted so upstream serialization order does not count as drift.
  */
-export const definitionHash = (t) =>
-  shortHash(
-    JSON.stringify(
-      canonical({
-        inputSchema: t.inputSchema,
-        outputSchema: rec(t.outputSchema) ? t.outputSchema : null,
-        title: typeof t.title === 'string' ? t.title : '',
-        description: typeof t.description === 'string' ? t.description : '',
-        annotations: rec(t.annotations) ? t.annotations : null
-      })
-    )
-  );
+const definitionOf = (t) => canonical({
+  inputSchema: t.inputSchema,
+  outputSchema: rec(t.outputSchema) ? t.outputSchema : null,
+  title: typeof t.title === 'string' ? t.title : '',
+  description: typeof t.description === 'string' ? t.description : '',
+  annotations: rec(t.annotations) ? t.annotations : null
+});
 // Locks written before 0.8.17 covered only the serialized inputSchema.
 const legacySchemaHash = (inputSchema) => shortHash(JSON.stringify(inputSchema));
 
@@ -286,7 +282,7 @@ export class Catalog {
   }
 
   isUsable(s, t, profile = null) {
-    return toolDecision(this.cfg.get(), profile, s, t) === 'allowed';
+    return toolDecision(profile, s, t) === 'allowed';
   }
 
   accessReport(profile) {
@@ -299,7 +295,7 @@ export class Catalog {
         id: s.id,
         rule: Object.hasOwn(profile.toolGrants, s.id) ? (profile.toolGrants[s.id].length ? 'selected' : 'none') : 'inherit',
         tools: [...names].sort().map(name => {
-          const decision = toolDecision(config, profile, s, tools.get(name) || { name });
+          const decision = toolDecision(profile, s, tools.get(name) || { name });
           const unavailable = !tools.has(name) || (profile.toolMode === 'direct' && state?.status !== 'ready');
           return { name, decision: decision === 'allowed' && unavailable ? 'unavailable' : decision };
         })
@@ -309,9 +305,14 @@ export class Catalog {
     return { id: profile.id, mode: profile.toolMode, connections, skills };
   }
 
-  currentHash(serverId, toolNameStr) {
-    const r = this.states.get(serverId);
-    return r?.tools?.find((x) => x.name === toolNameStr)?.schemaHash || null;
+  changes(server, name, readHash) {
+    const tool = this.states.get(server.id)?.tools.find(t => t.name === name);
+    return definitionChanges(this.cfg, server, tool, readHash);
+  }
+
+  saveConnection(server) {
+    const tools = this.states.get(server.id)?.tools || [];
+    this.cfg.save(trackDefinitions(this.cfg, server, tools));
   }
 
   evictIdle() {
@@ -345,14 +346,12 @@ export class Catalog {
   canCall(profile, id, name) {
     const config = this.cfg.get();
     const server = config.servers.find(s => s.id === id);
-    const t = this.states.get(id)?.tools.find(t => t.name === name);
-    return toolDecision(config, currentProfile(config, profile), server, t || { name }) === 'allowed';
+    return toolDecision(currentProfile(config, profile), server, { name }) === 'allowed';
   }
 
   directVisible(server, state, profile = null) {
     if (!server?.enabled || state?.status !== 'ready' || state.invalid) return [];
-    const config = this.cfg.get();
-    return state.tools.filter(t => toolDecision(config, profile, server, t, 'direct') === 'allowed')
+    return state.tools.filter(t => toolDecision(profile, server, t) === 'allowed')
       .sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
   }
 
@@ -692,9 +691,12 @@ export class Catalog {
           const dialect = String(t.inputSchema.$schema || '');
           const schema = { ...t.inputSchema };
           const engine = engines[dialect.includes('2020-12') ? 2 : dialect.includes('2019-09') ? 1 : 0];
-          const schemaHash = definitionHash(t);
+          const value = definitionOf(t);
+          const serialized = JSON.stringify(value);
+          const schemaHash = shortHash(serialized);
           tools.push({
             legacyHash: legacySchemaHash(t.inputSchema),
+            definition: Buffer.byteLength(serialized) <= 128_000 ? { hash: schemaHash, value } : null,
             name: t.name,
             title: text(t.title, 120) || undefined,
             icons: sanitizeIcons(t.icons),
@@ -713,7 +715,17 @@ export class Catalog {
         cursors.add(cursor);
       }
       if (r.invalid) throw new Error();
-      this.upgradeLegacyLocks(s.id, tools);
+      const config = this.cfg.get();
+      const server = config.servers.find(x => x.id === s.id);
+      if (server) {
+        try {
+          const tracked = trackDefinitions(this.cfg, server, tools);
+          if (tracked !== config) this.cfg.save(tracked);
+        } catch {
+          this.record({ source: 'system', action: 'snapshot', target: s.id, status: 'error',
+            detail: 'Could not save tool comparison data' });
+        }
+      }
       r.tools = tools;
       r.error = null;
       r.status = 'ready';
@@ -738,24 +750,6 @@ export class Catalog {
     return r;
   }
 
-  /** Re-key pre-0.8.17 approvals whose inputSchema is unchanged to the full definition hash. */
-  upgradeLegacyLocks(id, tools) {
-    const c = this.cfg.get();
-    const current = c.servers.find((x) => x.id === id);
-    if (!current?.approvedHashes) return;
-    const hashes = Object.assign(Object.create(null), current.approvedHashes);
-    let changed = false;
-    for (const t of tools) {
-      const locked = hashes[t.name];
-      if (locked && locked !== t.schemaHash && locked === t.legacyHash) {
-        hashes[t.name] = t.schemaHash;
-        changed = true;
-      }
-    }
-    if (!changed) return;
-    this.cfg.save({ ...c, servers: c.servers.map((x) => (x.id === id ? { ...x, approvedHashes: hashes } : x)) });
-  }
-
   view(s, t, detail = false) {
     const row = {
       tool_id: s.id + '/' + t.name,
@@ -771,8 +765,7 @@ export class Catalog {
           ...row,
           inputSchema: t.inputSchema,
           outputSchema: t.outputSchema,
-          schemaHash: t.schemaHash,
-          schemaDrifted: drifted(s, t)
+          schemaHash: t.schemaHash
         }
       : row;
   }
@@ -795,7 +788,7 @@ export class Catalog {
         gatewayPreview: (r?.tools || []).filter(t => this.isUsable(s, t)).map(({ name }) => ({ name })),
         directPreview: this.directVisible(s, r).map(({ name, title, description, inputSchema, outputSchema, annotations }) =>
           ({ name, bytes: jsz({ name, title, description, inputSchema, outputSchema, annotations }) })),
-        tools: r?.tools.map((t) => (toolNamesOnly ? { name: t.name } : this.view(s, t, true))) || []
+        tools: r?.tools.map((t) => (toolNamesOnly ? { name: t.name } : { ...this.view(s, t, true), definitionChanged: changed(s, t) })) || []
       };
     });
   }
@@ -1055,13 +1048,10 @@ export class Catalog {
           target: tool_id,
           status: 'blocked',
           durationMs: Date.now() - start,
-          detail: 'Tool definition changed; re-approve in workbench',
+          detail: 'Access changed during discovery',
           ...argsFields
         });
-        return answer(
-          `Tool "${tool_id}" was blocked because its upstream definition (schema, description, or annotations) changed since approval. Re-approve it in MCP Shelf Tool Catalog.`,
-          true
-        );
+        return blocked();
       }
       let v;
       try {

@@ -2,7 +2,15 @@
 
 [简体中文](access.zh-CN.md) · [CLI](cli.md) · [Skills](skills.md)
 
-Use a separate profile URL and credential for each audience. The main endpoint reaches all globally approved tools. It never distributes Skills. Assigning a tool to a profile cannot enable a disabled connection, approve an upstream tool or unlock a changed definition.
+Use a separate profile URL and credential for each audience. The main endpoint reaches all globally approved tools. It never distributes Skills. Assigning a tool to a profile cannot enable a disabled connection or approve an upstream tool.
+
+## Definition changes
+
+Gateway and Direct keep existing grants for a tool under the same name on the same connection. New names start disabled. A change of connection identity still resets approvals. Calls must match the current input schema. A server can change behavior without changing its name or metadata, so grant access only to upstreams you trust.
+
+In **Tool Catalog**, select the changed count to filter the list. **View changes** compares the upstream title, description, inputs, outputs and annotations. **Mark as read** updates the comparison point for all admins. It leaves permissions untouched. From the CLI use `tool list --state changed`, `tool get <tool_id>` and `tool mark-read <tool_id>`.
+
+Shelf keeps one encrypted comparison snapshot per approved tool, up to 128,000 bytes per definition and 8 MiB for encrypted snapshots in total. Snapshots stay out of backups and MCP responses. Older installations and restored backups have only hashes. When a comparison is incomplete, the workbench indicates missing history. Details show up to 80 changed fields.
 
 ## Choose a policy per connection
 
@@ -49,7 +57,7 @@ POST to `/api/profiles` with the profile fields. PUT to `/api/profiles/<id>` pre
 
 - `config.mjs` validates and persists data. Config v3 and backup v2 require an explicit grant map on saved profiles. Older configurations migrate once. Legacy backups are rejected. Skill assignments and approvals are excluded from backups.
 - `access.mjs` defines connection scope, tool and Skill decisions. Add new policy dimensions here. Unavailable discovery data cannot turn a denial into approval.
-- `catalog.mjs` projects the policy onto reminders, discovery, exact lookups, previews, calls and change notifications. The direct mode always enforces definition locks. The gateway follows the global strict drift setting.
+- `catalog.mjs` projects the policy onto reminders, discovery, exact lookups, previews, calls and change notifications. `tool_changes.mjs` tracks definition changes separately from authorization.
 - `server.mjs` handles authentication, validation and routing. Task results are bound to the requesting profile and checked after waits. Revocation cannot undo an upstream action already sent.
 - `skills.mjs` enforces approved manifest versions and file integrity in addition to profile decisions. A Skill never grants tool access.
 - For new transports or interfaces, test two profiles over the same upstream, explicit deny, newly approved tools, exact lookup, direct and gateway calls, in-flight revocation, task results, backup restore and credentials. Keep CLI, API, English and Simplified Chinese labels in sync.
