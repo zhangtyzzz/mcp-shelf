@@ -719,13 +719,23 @@ code {
 }
 
 .tool-top {
-  display: flex;
-  gap: 12px;
-  justify-content: space-between;
-  align-items: flex-start;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px 16px;
+}
+
+.tool-top > .actions {
+  display: grid;
+  grid-template-columns: minmax(8em, max-content) minmax(5em, max-content);
+}
+
+.tool-top > .actions > .pill {
+  justify-content: center;
 }
 
 .tool-title {
+  overflow-wrap: anywhere;
   display: flex;
   align-items: center;
   gap: 7px;
@@ -765,7 +775,7 @@ code {
 }
 
 .tool details {
-  margin-top: 6px;
+  margin-top: 14px;
 }
 
 .tool summary {
@@ -1325,6 +1335,12 @@ dialog header small {
     padding-left: 20px;
     padding-right: 20px;
   }
+  .tool-top {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .tool-top > .actions {
+    justify-content: space-between;
+  }
   .row,
   .log-row {
     flex-wrap: wrap;
@@ -1415,14 +1431,21 @@ dialog header small {
   .filters {
     flex-wrap: wrap;
   }
+  #tool-results .panel-head {
+    flex-wrap: wrap;
+  }
+  #tool-results .panel-head > .actions {
+    flex: 1 1 auto;
+    justify-content: flex-end;
+  }
+  #tool-results .panel-head .sub {
+    margin-right: auto;
+  }
   .filters input {
     flex-basis: 50%;
   }
   .filters select {
     max-width: 130px;
-  }
-  .tool-top {
-    flex-wrap: wrap;
   }
 }
 
