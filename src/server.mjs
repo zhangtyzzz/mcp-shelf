@@ -43,6 +43,8 @@ import {
 import { answer, Catalog, checks, createMcp, meta, safeClose } from './catalog.mjs';
 import { OAuthStore } from './oauth.mjs';
 import { ShelfOAuthServer } from './oauth_server.mjs';
+import { Skills } from './skills.mjs';
+import { modernRequest, serveModern } from './modern.mjs';
 import { TaskManager } from './tasks.mjs';
 
 const MAX_MCP_EVENT_STREAMS = 128;
@@ -296,6 +298,7 @@ function createAuth(adminPassword, { trustProxy = false, dir = null } = {}) {
 
 export async function launch({
   dir = dirFromEnv(),
+  skillsRoot = process.env.MCP_SHELF_SKILLS_ROOT,
   port = portFromEnv(),
   demo = false,
   mode = modeFromEnv(),
@@ -316,6 +319,8 @@ export async function launch({
   const oauthStore = new OAuthStore(dir, () =>
     (publicUrl || `http://127.0.0.1:${server.address().port}`) + '/api/oauth/callback'
   );
+  const skills = new Skills(cfg, oauthStore, skillsRoot);
+  await skills.init();
   const cat = new Catalog(cfg, oauthStore);
   const tasks = new TaskManager();
   const csrf = token();
@@ -416,6 +421,12 @@ export async function launch({
       throw new McpError(ErrorCode.InvalidParams, 'Unknown meta-tool or invalid arguments.');
     }
     return name === 'call_tool' ? args : null;
+  };
+
+  const callModern = async (profile, { name, arguments: args = {} }, extra) => {
+    const a = resolveCall(profile, name, args);
+    if (a) return cat.call(a, extra, profile);
+    return answer(await (name === 'list_mcps' ? cat.list(args, profile) : cat.search(args, profile)));
   };
 
   const buildMcpServer = (activeProfile) => {
@@ -654,6 +665,15 @@ export async function launch({
           return json(405, { error: 'Use Streamable HTTP GET or POST.' });
         }
         const request = await readBody(req);
+        if (modernRequest(req.headers, request)) {
+          const controller = new AbortController();
+          res.once('close', () => controller.abort());
+          return await serveModern({
+            headers: req.headers, request, json, profile: access.profile, signal: controller.signal,
+            skills, tools: profileTools, call: callModern, record: event => cat.record(event),
+            instructions: access.profile?.toolMode === 'direct' ? undefined : cat.metaInstructions(access.profile)
+          });
+        }
         const mcp = buildMcpServer(access.profile);
         const tr = new StreamableHTTPServerTransport({
           sessionIdGenerator: undefined,
@@ -754,6 +774,8 @@ export async function launch({
           ...(toolNamesOnly ? { toolNamesOnly: true } : {}),
           servers: cat.snapshot({ toolNamesOnly }),
           profiles: (cfg.get().profiles || []).map(({ token: _tok, ...rest }) => rest),
+          skills: skills.summary(),
+          skillsRootConfigured: Boolean(skills.root),
           templates: BUILTIN_TEMPLATES,
           version: APP_VERSION,
           defaults,
@@ -779,11 +801,32 @@ export async function launch({
         }
       }
 
+      if (route === '/api/skills' && method === 'GET') return json(200, { skills: skills.summary() });
+      if (route === '/api/skills/refresh' && method === 'POST') {
+        const input = await readBody(req);
+        if (!rec(input)) throw fail('Invalid source.');
+        return json(200, await skills.refresh(input));
+      }
+      const skillRoute = /^\/api\/skills\/([a-z0-9-]{1,89})(?:\/(approve|revoke))?$/.exec(route);
+      if (skillRoute) {
+        const [, id, action] = skillRoute;
+        if (!action && method === 'GET') {
+          const { entry, version, origin } = await skills.inspect(id);
+          return json(200, { id, entry, version, server: origin });
+        }
+        if (action && method === 'POST') {
+          if (action === 'approve') await skills.approve(id, (await readBody(req))?.version);
+          else skills.revoke(id);
+          return json(200, { ok: true });
+        }
+      }
+
       // Access Profiles CRUD (multi-machine / multi-project scoped credentials)
       if (method === 'POST' && route === '/api/profiles') {
         const data = await readBody(req);
         if (!rec(data)) throw fail('Invalid profile payload.');
         const next = parseProfile({ ...data, scope: data.scope === undefined ? 'selected' : data.scope });
+        skills.validateAssignment(next);
         const now = cfg.get();
         if ((now.profiles || []).length >= 30) throw fail('Maximum 30 access profiles allowed.');
         if ((now.profiles || []).some((pr) => pr.id === next.id)) {
@@ -818,6 +861,7 @@ export async function launch({
             ? (Object.hasOwn(data, 'servers') ? 'selected' : existing.scope)
             : data.scope;
           const updated = parseProfile({ ...existing, ...data, scope, id: pid, token: existing.token });
+          skills.validateAssignment(updated, existing);
           cfg.save({ ...now, profiles: now.profiles.map((pr) => (pr.id === pid ? updated : pr)) });
           refreshToolStreams();
           return json(200, { ok: true });
@@ -870,6 +914,7 @@ export async function launch({
         const connections = new Map(next.servers.map((item) => [item.id, item]));
         const profiles = new Set(next.profiles.map((item) => item.id));
         cfg.save(next);
+        skills.reset();
         for (const old of previous.servers) {
           const restored = connections.get(old.id);
           const changed = !restored || signature(restored) !== signature(old);
@@ -955,12 +1000,14 @@ export async function launch({
           return json(200, result);
         }
         if (action === '/oauth/logout' && method === 'POST') {
+          skills.invalidate(id);
           oauthStore.clear(id);
           cat.invalidate(id);
           return json(200, { ok: true });
         }
         if (!action && method === 'DELETE') {
           cfg.save({ ...now, servers: now.servers.filter((s) => s.id !== id) });
+          skills.invalidate(id);
           oauthStore.clear(id);
           cat.invalidate(id);
           cat.notifyIfChanged();
@@ -986,6 +1033,7 @@ export async function launch({
             next = { ...next, approvedHashes: hashes };
           }
           cfg.save({ ...now, servers: now.servers.map((s) => (s.id === id ? next : s)) });
+          if (changed) skills.invalidate(id);
           if (changed || old.enabled !== next.enabled) cat.invalidate(id);
           if (!cat.notifyIfChanged()) refreshToolStreams();
           return json(200, { ok: true, permissions_reset: changed });

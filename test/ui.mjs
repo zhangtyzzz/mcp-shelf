@@ -24,7 +24,10 @@ function detectBrowser() {
 }
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'shelf-ui-'));
-const app = await launch({ dir, port: 0, demo: true });
+const skillsRoot = path.join(dir, 'fixtures');
+fs.mkdirSync(path.join(skillsRoot, 'review'), { recursive: true });
+fs.writeFileSync(path.join(skillsRoot, 'review', 'SKILL.md'), '---\nname: review\ndescription: Review documentation\n---\nReview.');
+const app = await launch({ dir, port: 0, demo: true, skillsRoot });
 const c = new Client({ name: 'ui-test', version: '1' });
 let browser;
 let oauthApp;
@@ -210,6 +213,13 @@ try {
   await p.getByRole('button', { name: 'Clear', exact: true }).click();
   await p.getByText('No activity yet', { exact: true }).waitFor();
 
+  await p.locator('[data-view="skills"]').click();
+  await p.getByRole('button', {name:'Discover Skills'}).click();
+  await p.getByRole('button', {name:'Review manifest'}).click();
+  await p.getByText(/sha256:/).waitFor();
+  await p.getByRole('button', {name:'Approve version'}).click();
+  await p.getByText('approved', {exact:true}).waitFor();
+
   // Generic endpoint and explicit profile scope
   await p.getByRole('button', { name: /Connect Agents/ }).click();
   await p.getByRole('heading', { name: 'Streamable HTTP', exact: true }).waitFor();
@@ -221,6 +231,7 @@ try {
   const pd = p.getByRole('dialog');
   await pd.getByLabel('Profile ID').fill('vps-demo');
   await pd.getByLabel('Display Name').fill('VPS Demo');
+  await pd.getByLabel('review (Local directory)').check();
   assert.equal(await pd.getByLabel('Connection Access').inputValue(), 'selected');
   await pd.getByLabel('Connection Access').selectOption('all');
   await pd.getByLabel('Local Demo (demo)').waitFor({ state: 'hidden' });
@@ -228,6 +239,7 @@ try {
   const profile = p.locator('article').filter({ hasText: 'VPS Demo' });
   await profile.getByText(/All enabled connections/).waitFor();
   await profile.getByRole('button', { name: 'Edit', exact: true }).click();
+  assert.equal(await pd.getByLabel('review (Local directory)').isChecked(), true);
   await pd.getByLabel('Connection Access').selectOption('selected');
   await pd.getByLabel('Local Demo (demo)').waitFor();
   await pd.getByRole('button', { name: 'Save Profile' }).click();

@@ -222,6 +222,10 @@ docker exec mcp-shelf node src/main.mjs doctor    # 也可以在容器内运行 
 4. **元工具描述**：实时预览自动注入给 Agent 的精简服务摘要与目录指纹，自定义三个元工具文案或一键恢复默认。
 5. **接入 Agent**：复制 Streamable HTTP 地址，查看和轮换令牌，管理权限视角。
 
+## 技能分发
+
+可从只读目录或 HTTP 上游[分发静态技能](docs/skills.zh-CN.md)。请逐个审核清单并分配给权限视角。客户端需支持 MCP `2026-07-28` 和 Skills 扩展。
+
 ## 备份与恢复
 
 在 **连接管理** 下载 Shelf 备份，保存连接、工具授权、设置、描述和权限视角。恢复会用 Shelf 备份替换当前配置。同 ID 的权限视角沿用本机令牌。环境变量值、网关令牌和 OAuth 凭据由当前实例单独保存。命令行可用 `mcp-shelf export -o shelf-backup.json` 导出，用 `mcp-shelf restore shelf-backup.json --yes` 恢复。

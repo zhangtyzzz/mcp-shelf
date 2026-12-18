@@ -26,6 +26,7 @@ Admin commands call the same REST API as the web workbench, so approval locks, c
 | `MCP_SHELF_URL` | Target gateway URL for admin commands. |
 | `MCP_SHELF_ADMIN_PASSWORD` | Remote-mode admin password; the CLI signs in automatically when it is set. |
 | `MCP_SHELF_HOME` | Data directory (config.json, oauth/, server.pid, cli-sessions.json). Default ~/.config/mcp-shelf. |
+| `MCP_SHELF_SKILLS_ROOT` | Read-only parent directory of local Skill folders. Local discovery is off by default. |
 | `MCP_SHELF_PORT` | Local gateway port. Default 8787. |
 
 ## Exit codes
@@ -512,6 +513,77 @@ mcp-shelf tool call context7/resolve-library-id --args '{"libraryName":"react"}'
 mcp-shelf tool call <connection>/<tool> --args-file args.json
 ```
 
+## Skill distribution
+
+### `mcp-shelf skill list`
+
+List discovered Skills and their approval states.
+
+```sh
+mcp-shelf skill list
+```
+
+```sh
+mcp-shelf skill list
+```
+
+### `mcp-shelf skill refresh`
+
+Scan MCP_SHELF_SKILLS_ROOT or discover static Skills on an HTTP connection.
+
+```sh
+mcp-shelf skill refresh [options]
+```
+
+| Option | Description |
+|---|---|
+| `--server <ID>` | HTTP connection with the MCP Skills extension. |
+| `--uri <URI>` | Look up one skill:// entry on that connection. |
+
+```sh
+mcp-shelf skill refresh --server docs
+```
+
+### `mcp-shelf skill inspect`
+
+Review a Skill manifest, source and version before approval.
+
+```sh
+mcp-shelf skill inspect <id>
+```
+
+```sh
+mcp-shelf skill inspect <id>
+```
+
+### `mcp-shelf skill approve`
+
+Approve the exact manifest version returned by skill inspect.
+
+```sh
+mcp-shelf skill approve <id> [options]
+```
+
+| Option | Description |
+|---|---|
+| `--manifest-version <HASH>` | Reviewed version from skill inspect. |
+
+```sh
+mcp-shelf skill approve <id> --manifest-version <hash>
+```
+
+### `mcp-shelf skill revoke`
+
+Remove Skill approval and all profile assignments.
+
+```sh
+mcp-shelf skill revoke <id>
+```
+
+```sh
+mcp-shelf skill revoke <id>
+```
+
 ## Access profiles (scoped endpoints & tokens)
 
 ### `mcp-shelf profile list`
@@ -536,6 +608,7 @@ mcp-shelf profile add <id> [options]
 
 | Option | Description |
 |---|---|
+| `--skill <ID>` | Set the approved Skills for this profile. (repeatable) |
 | `--tool-mode <MODE>` | gateway (default) or direct (one selected connection, original tool names). |
 | `--label <TEXT>` | Display name. |
 | `--description <TEXT>` | Where this profile is used. |
@@ -557,10 +630,12 @@ mcp-shelf profile update <id> [options]
 
 | Option | Description |
 |---|---|
+| `--skill <ID>` | Set the approved Skills for this profile. (repeatable) |
 | `--tool-mode <MODE>` | gateway (default) or direct (one selected connection, original tool names). |
 | `--label <TEXT>` | Display name. |
 | `--description <TEXT>` | Where this profile is used. |
 | `--server <ID>` | Replace the granted connections. (repeatable) |
+| `--clear-skills` | Remove all Skill assignments. |
 | `--add-server <ID>` | Grant another connection. (repeatable) |
 | `--remove-server <ID>` | Stop granting a connection. (repeatable) |
 | `--all` | Switch to all enabled connections. |
