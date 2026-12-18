@@ -247,6 +247,10 @@ try {
   await p.getByRole('button', {name:'加入技能目录'}).click();
   await p.locator('.skill-row-head').getByText('待授权',{exact:true}).waitFor();
   await checkSkillsLayout();
+  await p.locator('.skill-row-head').getByRole('button',{name:'授权',exact:true}).waitFor();
+  await p.locator('.skill-row-head').getByRole('button',{name:'详情'}).click();
+  await p.locator('.skill-review summary').filter({hasText:'SKILL.md'}).waitFor();
+  assert.equal(await p.locator('.skill-review pre:visible').count(), 0);
   await p.locator('#lang-select').selectOption('en');
   await p.getByRole('button',{name:'From device'}).click();
   await p.locator('input[accept=".md"]').setInputFiles({
@@ -270,10 +274,18 @@ try {
   await p.setViewportSize({width:1360,height:880});
   await p.getByRole('button', {name:'Discover', exact:true}).click();
   await p.getByRole('button', {name:'Discover Skills'}).click();
-  await p.getByRole('button', {name:'Review manifest'}).click();
-  await p.getByText(/sha256:/).waitFor();
-  await p.getByRole('button', {name:'Approve version'}).click();
+  const approveSkill = p.locator('.skill-row-head').getByRole('button', {name:'Approve',exact:true});
+  await approveSkill.waitFor();
+  assert.equal(await p.locator('.skill-review pre').count(), 0);
+  await approveSkill.click();
   await p.locator('.skill-row-head').getByText('approved', {exact:true}).waitFor();
+  assert.equal(await approveSkill.count(), 0);
+  await p.locator('.skill-row-head').getByRole('button', {name:'Details'}).click();
+  const manifest = p.locator('.skill-review').getByText('Manifest (JSON)');
+  await manifest.waitFor();
+  assert.equal(await p.locator('.skill-review pre:visible').count(), 0);
+  await manifest.click();
+  await p.getByText(/sha256:/).waitFor();
 
   // Generic endpoint and explicit profile scope
   await p.getByRole('button', { name: /Connect Agents/ }).click();
@@ -289,20 +301,25 @@ try {
   await pd.getByLabel('review (Server directory)').check();
   assert.equal(await pd.getByLabel('Connection Access').inputValue(), 'selected');
   await pd.getByLabel('Connection Access').selectOption('all');
-  await pd.getByLabel('Local Demo (demo)').waitFor({ state: 'hidden' });
+  await pd.getByLabel('Local Demo (demo)', {exact:true}).waitFor({ state: 'hidden' });
   await pd.getByRole('button', { name: 'Save Profile' }).click();
   const profile = p.locator('article').filter({ hasText: 'VPS Demo' });
   await profile.getByText(/All enabled connections/).waitFor();
   await profile.getByRole('button', { name: 'Edit', exact: true }).click();
   assert.equal(await pd.getByLabel('review (Server directory)').isChecked(), true);
   await pd.getByLabel('Connection Access').selectOption('selected');
-  await pd.getByLabel('Local Demo (demo)').waitFor();
+  await pd.getByLabel('Local Demo (demo)', {exact:true}).waitFor();
   await pd.getByRole('button', { name: 'Save Profile' }).click();
   await profile.getByText(/No connection access/).waitFor();
   await profile.getByRole('button', { name: 'Edit', exact: true }).click();
   await pd.getByLabel('Tool exposure').selectOption('direct');
-  await pd.getByText('Select exactly one connection.').waitFor();
-  await pd.getByLabel('Local Demo (demo)').check();
+  const target = pd.getByLabel('Direct connection');
+  const saveProfile = pd.getByRole('button', {name:'Save Profile'});
+  assert.equal(await target.inputValue(), '');
+  assert.equal(await saveProfile.isDisabled(), true);
+  assert.equal(await pd.locator('#profile-error').textContent(), '');
+  await target.selectOption('demo');
+  assert.equal(await saveProfile.isEnabled(), true);
   const preview = pd.locator('#direct-preview');
   assert.match(await preview.textContent(), /Tools · 2/);
   await pd.locator('.grant-row summary').click();
@@ -317,8 +334,11 @@ try {
   await pd.getByRole('button', { name: 'Clear visible tools' }).click();
   await pd.getByLabel('echo', { exact: true }).check();
   assert.match(await preview.textContent(), /Tools · 1.*1 not exposed.*echo/);
-  await pd.getByLabel('Local Demo (demo)').uncheck();
-  await pd.getByLabel('Local Demo (demo)').check();
+  await pd.getByLabel('Tool exposure').selectOption('gateway');
+  assert.equal(await pd.getByLabel('Local Demo (demo)', {exact:true}).isChecked(), false);
+  await pd.getByLabel('Local Demo (demo)', {exact:true}).check();
+  await pd.getByLabel('Tool exposure').selectOption('direct');
+  assert.equal(await target.inputValue(), 'demo');
   assert.equal(await pd.getByLabel('echo', { exact: true }).isChecked(), true);
   await rule.selectOption('none');
   assert.match(await preview.textContent(), /Tools · 0/);
@@ -349,10 +369,12 @@ try {
   const longProfiles = async route => {
     const response = await route.fetch();
     const json = await response.json();
+    const demo = json.servers[0];
+    json.servers = [demo, {...demo, label:'Second', id:'second'}];
     json.profiles = ['Research', 'Shared', 'Engineering'].map((label, i) => ({
       ...json.profiles[0], label, id: label.toLowerCase(), toolMode: 'gateway',
       description: i === 1 ? 'Read-only web research, technical documentation and scientific literature discovery and citation lookup.' : 'Shared research tools',
-      servers: Array.from({ length: i === 1 ? 8 : 16 }, (_, n) => 'research-connection-' + n),
+      servers: i === 2 ? [demo.id, 'second'] : Array.from({ length: i === 1 ? 8 : 16 }, (_, n) => 'research-connection-' + n),
       toolGrants: {}, skillIds: []
     }));
     await route.fulfill({response, json});
@@ -360,6 +382,19 @@ try {
   await p.route('**/api/state*', longProfiles);
   await p.reload();
   await p.locator('.profile-row').first().waitFor();
+  await p.locator('.profile-row').last().getByRole('button',{name:'Edit',exact:true}).click();
+  await pd.getByLabel('Tool exposure').selectOption('direct');
+  assert.equal(await target.inputValue(), '');
+  assert.equal(await saveProfile.isDisabled(), true);
+  await target.selectOption('second');
+  assert.equal(await pd.locator('.grant-row:visible').count(), 1);
+  await pd.getByLabel('Tool exposure').selectOption('gateway');
+  assert.equal(await pd.locator('input[name=srv]:checked').count(), 2);
+  await pd.getByLabel('Connection Access').selectOption('all');
+  await pd.getByLabel('Tool exposure').selectOption('direct');
+  await pd.getByLabel('Tool exposure').selectOption('gateway');
+  assert.equal(await pd.getByLabel('Connection Access').inputValue(), 'all');
+  await pd.getByRole('button',{name:'Cancel'}).click();
   for (const width of [1280, 390]) {
     await p.setViewportSize({width, height: 850});
     const offsets = await p.locator('.profile-row > .actions').evaluateAll(rows =>

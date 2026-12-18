@@ -2,6 +2,11 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.10.0-alpha.5] - 2026-12-18
+
+- Approve a pending Skill from its catalog row. Keep files, saved instructions and the technical manifest under Details. The server still checks the exact version.
+- Pick a single connection when switching to Direct. Preserve gateway selections while editing, reuse a single selection and prevent saving an incomplete profile.
+
 ## [0.10.0-alpha.4] - 2026-12-18
 
 - Check public GitHub Skill folders on demand or daily. Batch checks by source and keep the approved version available during upstream outages.
